@@ -163,6 +163,9 @@ namespace AutoSubwayLines
         public List<TrackCrossingBump> CrossingBumps = new List<TrackCrossingBump>();
 
         [JsonIgnore]
+        public List<(float3 Pos, float3 Fwd, float Elev)> JointNodes = new List<(float3, float3, float)>();
+
+        [JsonIgnore]
         public List<PlannedPathPoint> PreviewPoints = new List<PlannedPathPoint>();
     }
 
@@ -176,7 +179,8 @@ namespace AutoSubwayLines
         public int ElevatedStationCount;
         public int GroundStationCount;
         public bool HasMixedElevationWarning;
-        public string ElevationTier = "None"; // "Underground", "Elevated", "Mixed", "None"
+        public string ElevationTier = "None"; // "Underground", "Skipped", "None"
+        public string TopologyUsed = "RingAndSpokes";
         public string TrackPrefabName = "";
         public float TotalPlannedMeters;
         public int EstimatedSpanCount;

@@ -30,6 +30,8 @@ namespace AutoSubwayLines
             public string PlacementKind; // "Station" or "Platform"
             public bool IsTwoway;
             public bool InSelectedDistrict;
+            public Entity DistrictEntity;
+            public string DistrictName = "";
             public bool Covered;
         }
 
@@ -310,6 +312,8 @@ namespace AutoSubwayLines
                     ? $"hub_{anc.OwnerHub.Index}"
                     : $"stop_{anc.StopEntity.Index}";
 
+                Entity slotDistrict = ResolveStopDistrictEntity(anc.StopEntity, anc.OwnerHub, anc.Position, out string slotDistrictName);
+
                 var slot = new PlatformSlot
                 {
                     SlotId = $"sub_{anc.StopEntity.Index}",
@@ -325,7 +329,9 @@ namespace AutoSubwayLines
                     Name = anc.Name,
                     PlacementKind = anc.IsStationBay ? "Station" : "Platform",
                     IsTwoway = st.IsTwoway,
-                    InSelectedDistrict = inDistrict
+                    InSelectedDistrict = inDistrict,
+                    DistrictEntity = slotDistrict,
+                    DistrictName = slotDistrictName
                 };
 
                 allSlots.Add(slot);
@@ -363,6 +369,42 @@ namespace AutoSubwayLines
                 return true;
 
             return false;
+        }
+
+        private Entity ResolveStopDistrictEntity(Entity stopEntity, Entity ownerHub, float3 pos, out string districtName)
+        {
+            districtName = "";
+            if (stopEntity != Entity.Null && EntityManager.HasComponent<CurrentDistrict>(stopEntity))
+            {
+                Entity d = EntityManager.GetComponentData<CurrentDistrict>(stopEntity).m_District;
+                if (d != Entity.Null)
+                {
+                    districtName = GetDistrictDisplayName(d);
+                    return d;
+                }
+            }
+            if (ownerHub != Entity.Null && EntityManager.HasComponent<CurrentDistrict>(ownerHub))
+            {
+                Entity d = EntityManager.GetComponentData<CurrentDistrict>(ownerHub).m_District;
+                if (d != Entity.Null)
+                {
+                    districtName = GetDistrictDisplayName(d);
+                    return d;
+                }
+            }
+            if (!_districtQuery.IsEmptyIgnoreFilter)
+            {
+                using var districts = _districtQuery.ToEntityArray(Allocator.Temp);
+                for (int i = 0; i < districts.Length; i++)
+                {
+                    if (IsPointInDistrict(districts[i], pos))
+                    {
+                        districtName = GetDistrictDisplayName(districts[i]);
+                        return districts[i];
+                    }
+                }
+            }
+            return Entity.Null;
         }
 
         private List<int> MatchAnchorToValidLaneStates(ExistingSubwayAnchor anc)
@@ -542,17 +584,80 @@ namespace AutoSubwayLines
         {
             const int MaxLinesPerPlan = 36;
             var routeStationOrders = new Dictionary<int, List<PlatformSlot>>();
+            bool perDistrict = (Mod.setting == null || Mod.setting.PerDistrictLines) && ScopedDistrictEntity == Entity.Null;
+            bool bidirLoops = Mod.setting != null && Mod.setting.BidirectionalRingLoops;
 
-            while (routes.Count < MaxLinesPerPlan)
+            if (perDistrict)
             {
-                PlatformSlot seed = PickNextSeedSlot(allSlots, routes, variantSeed);
+                var districtBuckets = new Dictionary<Entity, (string name, HashSet<string> stationKeys)>();
+                for (int i = 0; i < allSlots.Count; i++)
+                {
+                    var sl = allSlots[i];
+                    if (sl.Covered || !sl.InSelectedDistrict || sl.DistrictEntity == Entity.Null)
+                        continue;
+                    if (!districtBuckets.TryGetValue(sl.DistrictEntity, out var entry))
+                    {
+                        entry = (sl.DistrictName, new HashSet<string>());
+                        districtBuckets[sl.DistrictEntity] = entry;
+                    }
+                    entry.stationKeys.Add(sl.StationKey);
+                }
+
+                if (districtBuckets.Count >= 1)
+                {
+                    foreach (var kvp in districtBuckets)
+                    {
+                        if (routes.Count >= MaxLinesPerPlan)
+                            break;
+                        if (kvp.Value.stationKeys.Count < 2)
+                            continue;
+
+                        RunRoutePlanningPass(
+                            allSlots, slotsByStateId, slotsById, routes, routeStationOrders,
+                            ref nextRouteNum, minStations, maxStations, maxLength, preferLoops, allowReversals, bidirLoops, variantSeed,
+                            kvp.Key, kvp.Value.name, MaxLinesPerPlan);
+                    }
+                }
+            }
+
+            // Fill remaining uncovered / outer-city stations across the network
+            RunRoutePlanningPass(
+                allSlots, slotsByStateId, slotsById, routes, routeStationOrders,
+                ref nextRouteNum, minStations, maxStations, maxLength, preferLoops, allowReversals, bidirLoops, variantSeed,
+                Entity.Null, "", MaxLinesPerPlan);
+
+            // Guarantee every line on a shared track island connects to adjacent lines via at least one shared transfer station
+            EnsureIslandTransferConnectivity(allSlots, slotsByStateId, slotsById, routes, routeStationOrders, ref nextRouteNum, minStations, maxStations, maxLength, allowReversals);
+        }
+
+        private void RunRoutePlanningPass(
+            List<PlatformSlot> allSlots,
+            Dictionary<int, List<PlatformSlot>> slotsByStateId,
+            Dictionary<string, PlatformSlot> slotsById,
+            List<PlannedRoute> routes,
+            Dictionary<int, List<PlatformSlot>> routeStationOrders,
+            ref int nextRouteNum,
+            int minStations,
+            int maxStations,
+            float maxLength,
+            bool preferLoops,
+            bool allowReversals,
+            bool bidirLoops,
+            int variantSeed,
+            Entity districtFilter,
+            string districtName,
+            int maxLinesPerPlan)
+        {
+            while (routes.Count < maxLinesPerPlan)
+            {
+                PlatformSlot seed = PickNextSeedSlot(allSlots, routes, variantSeed, districtFilter);
                 if (seed == null)
                     break;
 
                 bool built = false;
 
                 if (preferLoops && TryBuildLoopRouteFromSeed(
-                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed,
+                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed, districtFilter,
                         out var loopCycle, out float loopLen, out var loopOrder))
                 {
                     Entity hubEnt = ResolveHubForCycle(loopCycle, seed.StationHubEntity);
@@ -560,16 +665,36 @@ namespace AutoSubwayLines
                         loopCycle, loopLen, slotsByStateId, hubEnt, "Loop", nextRouteNum, minStations, maxStations);
                     if (planned != null)
                     {
+                        if (!string.IsNullOrEmpty(districtName))
+                            planned.Name = $"{districtName} · {planned.Name}";
                         routes.Add(planned);
                         routeStationOrders[planned.RouteId] = loopOrder;
                         nextRouteNum++;
                         MarkStationCoverage(planned, allSlots, slotsById);
                         built = true;
+
+                        if (bidirLoops && routes.Count < maxLinesPerPlan && loopOrder.Count >= 4 &&
+                            TryBuildReverseLoopCycle(loopOrder, allSlots, maxLength, allowReversals, out var revCycle, out float revLen))
+                        {
+                            var revPlanned = BuildPlannedRouteFromStateCycle(
+                                revCycle, revLen, slotsByStateId, hubEnt, "Loop", nextRouteNum, minStations, maxStations);
+                            if (revPlanned != null)
+                            {
+                                revPlanned.Name = !string.IsNullOrEmpty(districtName)
+                                    ? $"{districtName} · {revPlanned.Name} (CCW)"
+                                    : $"{revPlanned.Name} (CCW)";
+                                routes.Add(revPlanned);
+                                var revOrder = new List<PlatformSlot>(loopOrder);
+                                revOrder.Reverse();
+                                routeStationOrders[revPlanned.RouteId] = revOrder;
+                                nextRouteNum++;
+                            }
+                        }
                     }
                 }
 
                 if (!built && TryBuildCorridorRouteFromSeed(
-                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed,
+                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed, districtFilter,
                         out var corrCycle, out float corrLen, out var corrOrder))
                 {
                     Entity hubEnt = ResolveHubForCycle(corrCycle, seed.StationHubEntity);
@@ -577,6 +702,8 @@ namespace AutoSubwayLines
                         corrCycle, corrLen, slotsByStateId, hubEnt, "Corridor", nextRouteNum, minStations, maxStations);
                     if (planned != null)
                     {
+                        if (!string.IsNullOrEmpty(districtName))
+                            planned.Name = $"{districtName} · {planned.Name}";
                         routes.Add(planned);
                         routeStationOrders[planned.RouteId] = corrOrder;
                         nextRouteNum++;
@@ -590,12 +717,71 @@ namespace AutoSubwayLines
                 if (!built)
                     seed.Covered = true;
             }
-
-            // Guarantee every line on a shared track island connects to adjacent lines via at least one shared transfer station
-            EnsureIslandTransferConnectivity(allSlots, slotsByStateId, slotsById, routes, routeStationOrders, ref nextRouteNum, minStations, maxStations, maxLength, allowReversals);
         }
 
-        private PlatformSlot PickNextSeedSlot(List<PlatformSlot> allSlots, List<PlannedRoute> existingRoutes, int variantSeed)
+        private bool TryBuildReverseLoopCycle(
+            List<PlatformSlot> loopOrder,
+            List<PlatformSlot> allSlots,
+            float maxLength,
+            bool allowReversals,
+            out List<int> revCycle,
+            out float revLen)
+        {
+            revCycle = null;
+            revLen = 0f;
+            if (loopOrder == null || loopOrder.Count < 4)
+                return false;
+
+            var revStations = new List<PlatformSlot>(loopOrder.Count + 1) { loopOrder[0] };
+            for (int i = loopOrder.Count - 1; i >= 1; i--)
+                revStations.Add(loopOrder[i]);
+
+            int originState = loopOrder[0].MatchingStateIds.Count > 1
+                ? loopOrder[0].MatchingStateIds[1]
+                : loopOrder[0].PrimaryStateId;
+
+            var states = new List<int> { originState };
+            var usedForward = new HashSet<int>();
+            float total = 0f;
+            int curState = originState;
+
+            for (int i = 1; i < revStations.Count; i++)
+            {
+                var dst = revStations[i];
+                List<int> bestHop = null;
+                float bestHopLen = float.MaxValue;
+                for (int m = 0; m < dst.MatchingStateIds.Count; m++)
+                {
+                    if (TryFindShortestDirectedPath(curState, dst.MatchingStateIds[m], usedForward, maxLength * 0.45f, allowReversals, out var p, out float l))
+                    {
+                        if (l < bestHopLen) { bestHopLen = l; bestHop = p; }
+                    }
+                }
+                if (bestHop == null) return false;
+                AppendPathToChain(states, bestHop);
+                for (int k = 1; k + 1 < bestHop.Count; k++)
+                {
+                    if (!_scanner.LaneStates[bestHop[k]].IsTwoway)
+                        usedForward.Add(bestHop[k]);
+                }
+                total += bestHopLen;
+                curState = bestHop[bestHop.Count - 1];
+            }
+
+            if (!TryFindShortestDirectedPath(curState, originState, usedForward, maxLength - total, allowReversals, out var closeLeg, out float closeLen))
+                return false;
+
+            AppendPathToChain(states, closeLeg);
+            total += closeLen;
+            if (total > maxLength || CycleContainsReversal(states))
+                return false;
+
+            revCycle = states;
+            revLen = total;
+            return true;
+        }
+
+        private PlatformSlot PickNextSeedSlot(List<PlatformSlot> allSlots, List<PlannedRoute> existingRoutes, int variantSeed, Entity districtFilter)
         {
             PlatformSlot best = null;
             float bestScore = float.MinValue;
@@ -604,6 +790,8 @@ namespace AutoSubwayLines
             {
                 var sl = allSlots[i];
                 if (sl.Covered || !sl.InSelectedDistrict)
+                    continue;
+                if (districtFilter != Entity.Null && sl.DistrictEntity != districtFilter)
                     continue;
 
                 float distToHub = _assigner.EdgeDistanceToHub.TryGetValue(sl.EdgeEntity, out float d) ? d : 400f;
@@ -651,6 +839,7 @@ namespace AutoSubwayLines
             float maxLength,
             bool allowReversals,
             int variantSeed,
+            Entity districtFilter,
             out List<int> fullCycle,
             out float totalLength,
             out List<PlatformSlot> stationOrder)
@@ -685,7 +874,7 @@ namespace AutoSubwayLines
                 float bestHopLen = 0f;
                 float bestScore = float.MinValue;
 
-                var candidates = CollectCandidateNextPlatforms(curState, seed.IslandId, visitedStationKeys, allSlots, curPos, variantSeed);
+                var candidates = CollectCandidateNextPlatforms(curState, seed.IslandId, visitedStationKeys, allSlots, curPos, variantSeed, districtFilter);
                 for (int c = 0; c < candidates.Count && c < 8; c++)
                 {
                     var cand = candidates[c];
@@ -780,6 +969,7 @@ namespace AutoSubwayLines
             float maxLength,
             bool allowReversals,
             int variantSeed,
+            Entity districtFilter,
             out List<int> fullCycle,
             out float totalLength,
             out List<PlatformSlot> stationVisitOrder)
@@ -802,7 +992,7 @@ namespace AutoSubwayLines
                 PlatformSlot candAnchor = FindClosestCoveredTransferSlot(
                     seed.Position, seed.IslandId, visitedStationKeys, seed.PrimaryStateId, reverseDir: true,
                     allSlots, math.min(maxLength * 0.24f, 5000f), allowReversals,
-                    out var anchorToSeedPath, out float anchorToSeedLen, preferRoutesNotContaining: null, existingRoutes: existingRoutes, slotsById: slotsById);
+                    out var anchorToSeedPath, out float anchorToSeedLen, preferRoutesNotContaining: null, existingRoutes: existingRoutes, slotsById: slotsById, districtFilter: districtFilter);
                 if (candAnchor != null && anchorToSeedPath != null)
                 {
                     startAnchor = candAnchor;
@@ -833,7 +1023,7 @@ namespace AutoSubwayLines
                 float bestHopLen = 0f;
                 float bestScore = float.MinValue;
 
-                var candidates = CollectCandidateNextPlatforms(curState, seed.IslandId, visitedStationKeys, allSlots, curPos, variantSeed);
+                var candidates = CollectCandidateNextPlatforms(curState, seed.IslandId, visitedStationKeys, allSlots, curPos, variantSeed, districtFilter);
                 for (int c = 0; c < candidates.Count && c < 8; c++)
                 {
                     var cand = candidates[c];
@@ -885,7 +1075,7 @@ namespace AutoSubwayLines
                     var endAnchor = FindClosestCoveredTransferSlot(
                         curPos, seed.IslandId, visitedStationKeys, curState, reverseDir: false,
                         allSlots, remainBudget, allowReversals,
-                        out var tailPath, out float tailLen, preferRoutesNotContaining: startAnchor?.StationKey, existingRoutes: existingRoutes, slotsById: slotsById);
+                        out var tailPath, out float tailLen, preferRoutesNotContaining: startAnchor?.StationKey, existingRoutes: existingRoutes, slotsById: slotsById, districtFilter: districtFilter);
                     if (endAnchor != null && tailPath != null)
                     {
                         AppendPathToChain(outboundStates, tailPath);
@@ -1037,7 +1227,8 @@ namespace AutoSubwayLines
             out float bestPathLen,
             string preferRoutesNotContaining,
             List<PlannedRoute> existingRoutes,
-            Dictionary<string, PlatformSlot> slotsById)
+            Dictionary<string, PlatformSlot> slotsById,
+            Entity districtFilter)
         {
             bestPath = null;
             bestPathLen = 0f;
@@ -1059,6 +1250,8 @@ namespace AutoSubwayLines
             {
                 var sl = allSlots[i];
                 if (sl.IslandId != islandId || !sl.Covered || visitedKeys.Contains(sl.StationKey))
+                    continue;
+                if (districtFilter != Entity.Null && sl.DistrictEntity != districtFilter)
                     continue;
                 if (!seenStations.Add(sl.StationKey))
                     continue;
@@ -1439,7 +1632,8 @@ namespace AutoSubwayLines
             HashSet<string> visitedStationKeys,
             List<PlatformSlot> allSlots,
             float3 fromPos,
-            int variantSeed)
+            int variantSeed,
+            Entity districtFilter)
         {
             var candidates = new List<PlatformSlot>();
             var seenStations = new HashSet<string>();
@@ -1448,6 +1642,8 @@ namespace AutoSubwayLines
             {
                 var sl = allSlots[i];
                 if (sl.IslandId != islandId || visitedStationKeys.Contains(sl.StationKey))
+                    continue;
+                if (districtFilter != Entity.Null && !sl.Covered && sl.DistrictEntity != districtFilter)
                     continue;
                 if (!seenStations.Add(sl.StationKey))
                     continue;

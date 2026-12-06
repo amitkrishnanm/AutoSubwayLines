@@ -24,6 +24,13 @@ namespace AutoSubwayLines
             RandomRainbow = 1
         }
 
+        public enum TrackTopologyMode
+        {
+            RingAndSpokes = 0,
+            CrossTrunks = 1,
+            SingleLoop = 2
+        }
+
         public static string ModVersionString =>
             typeof(Setting).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
 
@@ -117,6 +124,18 @@ namespace AutoSubwayLines
         [SettingsUIHidden]
         public bool CloseTrackLoop { get; set; } = true;
 
+        [SettingsUIHidden]
+        public TrackTopologyMode TrackTopology { get; set; } = TrackTopologyMode.RingAndSpokes;
+
+        [SettingsUIHidden]
+        public bool GroupTracksByDistrict { get; set; } = true;
+
+        [SettingsUIHidden]
+        public bool PerDistrictLines { get; set; } = true;
+
+        [SettingsUIHidden]
+        public bool BidirectionalRingLoops { get; set; } = false;
+
         [JsonIgnore]
         public List<SubwayVehicleInfo> DiscoveredSubwayVehicles { get; set; } = new List<SubwayVehicleInfo>();
 
@@ -138,6 +157,10 @@ namespace AutoSubwayLines
             SkipServedStations = true;
             HighlightDiagnostics = true;
             CloseTrackLoop = true;
+            TrackTopology = TrackTopologyMode.RingAndSpokes;
+            GroupTracksByDistrict = true;
+            PerDistrictLines = true;
+            BidirectionalRingLoops = false;
         }
     }
 }

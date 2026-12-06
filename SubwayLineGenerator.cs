@@ -51,6 +51,7 @@ namespace AutoSubwayLines
         private EntityQuery _subwayVehiclePrefabQuery;
         private EntityQuery _existingSubwayRouteQuery;
         private EntityQuery _existingSubwayStopQuery;
+        private EntityQuery _districtQuery;
 
         private GenerationStage _stage = GenerationStage.Idle;
         private int _stageWaitFrames = 0;
@@ -170,6 +171,20 @@ namespace AutoSubwayLines
                     ComponentType.ReadOnly<Deleted>(),
                     ComponentType.ReadOnly<Temp>(),
                     ComponentType.ReadOnly<Game.Objects.OutsideConnection>()
+                }
+            });
+
+            _districtQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new ComponentType[]
+                {
+                    ComponentType.ReadOnly<District>(),
+                    ComponentType.ReadOnly<Game.Areas.Node>()
+                },
+                None = new ComponentType[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>()
                 }
             });
         }

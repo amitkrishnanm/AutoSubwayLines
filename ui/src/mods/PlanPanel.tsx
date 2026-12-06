@@ -100,6 +100,7 @@ interface TrackConnectorSummary {
     GroundStationCount: number;
     HasMixedElevationWarning: boolean;
     ElevationTier: string;
+    TopologyUsed?: string;
     TrackPrefabName: string;
     TotalPlannedMeters: number;
     EstimatedSpanCount: number;
@@ -136,6 +137,10 @@ const trackStatusBinding = bindValue<string>("autoSubwayLines", "trackStatus", "
 const trackPlanJsonBinding = bindValue<string>("autoSubwayLines", "trackPlanJson", "{}");
 const trackStatusMessageBinding = bindValue<string>("autoSubwayLines", "trackStatusMessage", "");
 const closeTrackLoopBinding = bindValue<boolean>("autoSubwayLines", "closeTrackLoop", true);
+const trackTopologyBinding = bindValue<string>("autoSubwayLines", "trackTopology", "ringSpokes");
+const groupTracksByDistrictBinding = bindValue<boolean>("autoSubwayLines", "groupTracksByDistrict", true);
+const perDistrictLinesBinding = bindValue<boolean>("autoSubwayLines", "perDistrictLines", true);
+const bidirectionalRingLoopsBinding = bindValue<boolean>("autoSubwayLines", "bidirectionalRingLoops", false);
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => void }> = ({ checked, onChange }) => (
     <button
@@ -397,6 +402,10 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const trackPlanJson = useValue(trackPlanJsonBinding);
     const trackStatusMessage = useValue(trackStatusMessageBinding);
     const closeTrackLoop = useValue(closeTrackLoopBinding);
+    const trackTopology = useValue(trackTopologyBinding);
+    const groupTracksByDistrict = useValue(groupTracksByDistrictBinding);
+    const perDistrictLines = useValue(perDistrictLinesBinding);
+    const bidirectionalRingLoops = useValue(bidirectionalRingLoopsBinding);
 
     const [activeTab, setActiveTab] = useState<"tracks" | "lines" | "settings">("lines");
     const [expandedRoutes, setExpandedRoutes] = useState<Record<number, boolean>>({});
@@ -713,6 +722,42 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
                             <div className={styles.card}>
                                 <div className={styles.cardTitle}>{t("Settings.Rules", "Metro Topology & Rules")}</div>
+                                <div className={styles.settingRow} style={{ flexDirection: "column", alignItems: "stretch", gap: "8rem" }}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.labelStrong}>{t("Tracks.Topology", "Track Topology")}</span>
+                                        <span className={styles.labelHint}>{t("Tracks.Topology.Desc", "Choose between an inner downtown ring with radial branches, perpendicular cross-city trunk lines, or a single perimeter loop.")}</span>
+                                    </div>
+                                    <div className={styles.segmentedControl}>
+                                        <button
+                                            type="button"
+                                            className={`${styles.segBtn} ${trackTopology === "ringSpokes" ? styles.segBtnActive : ""}`}
+                                            onClick={() => trigger("autoSubwayLines", "setTrackTopology", "ringSpokes")}
+                                        >
+                                            {t("Tracks.Topology.RingSpokes", "Ring + Spokes")}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={`${styles.segBtn} ${trackTopology === "crossTrunks" ? styles.segBtnActive : ""}`}
+                                            onClick={() => trigger("autoSubwayLines", "setTrackTopology", "crossTrunks")}
+                                        >
+                                            {t("Tracks.Topology.CrossTrunks", "Cross Trunks")}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={`${styles.segBtn} ${trackTopology === "singleLoop" ? styles.segBtnActive : ""}`}
+                                            onClick={() => trigger("autoSubwayLines", "setTrackTopology", "singleLoop")}
+                                        >
+                                            {t("Tracks.Topology.SingleLoop", "Metro Ring")}
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className={styles.settingRow}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.labelStrong}>{t("Tracks.GroupDistrict", "Group Tracks by District")}</span>
+                                        <span className={styles.labelHint}>{t("Tracks.GroupDistrict.Desc", "Connect stations cleanly inside each painted district first, then link districts together.")}</span>
+                                    </div>
+                                    <ToggleSwitch checked={groupTracksByDistrict} onChange={(v) => trigger("autoSubwayLines", "setGroupTracksByDistrict", v)} />
+                                </div>
                                 <div className={styles.settingRow}>
                                     <div className={styles.settingTextCol}>
                                         <span className={styles.labelStrong}>{t("Tracks.CloseLoop", "Close Metro Ring Loop")}</span>
@@ -1258,6 +1303,22 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                                         <span className={styles.labelHint}>{t("Settings.PreferLoops.Desc", "Attempt circular metro ring lines first before forming out-and-back trunk corridors.")}</span>
                                     </div>
                                     <ToggleSwitch checked={preferLoops} onChange={(v) => trigger("autoSubwayLines", "setPreferLoopRoutes", v)} />
+                                </div>
+
+                                <div className={styles.settingRow}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.labelStrong}>{t("Settings.PerDistrictLines", "Route Lines by District")}</span>
+                                        <span className={styles.labelHint}>{t("Settings.PerDistrictLines.Desc", "Build dedicated local lines within each painted district plus cross-district transfer connections.")}</span>
+                                    </div>
+                                    <ToggleSwitch checked={perDistrictLines} onChange={(v) => trigger("autoSubwayLines", "setPerDistrictLines", v)} />
+                                </div>
+
+                                <div className={styles.settingRow}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.labelStrong}>{t("Settings.BidirectionalLoops", "Bidirectional Ring Pairs")}</span>
+                                        <span className={styles.labelHint}>{t("Settings.BidirectionalLoops.Desc", "Add counter-clockwise reverse ring lines alongside circular metro loops for two-way travel.")}</span>
+                                    </div>
+                                    <ToggleSwitch checked={bidirectionalRingLoops} onChange={(v) => trigger("autoSubwayLines", "setBidirectionalRingLoops", v)} />
                                 </div>
 
                                 <div className={styles.settingRow}>

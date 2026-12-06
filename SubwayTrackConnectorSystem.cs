@@ -49,16 +49,20 @@ namespace AutoSubwayLines
             public bool IsDepot;
             public bool InSelectedDistrict;
             public string ElevationTier; // "Underground", "Elevated", "Ground"
+            public bool HasConnectedEnd;
             public bool Used;
         }
 
         private class StationPortalGroup
         {
             public Entity BuildingEntity;
+            public Entity DistrictEntity;
+            public string DistrictName = "";
             public string Label;
             public float3 CenterPos;
             public bool IsDepot;
             public bool InSelectedDistrict;
+            public bool HasConnectedEnd;
             public string ElevationTier;
             public List<OpenPortalInfo> Portals = new List<OpenPortalInfo>(4);
         }
@@ -341,12 +345,15 @@ namespace AutoSubwayLines
             else summary.ElevationTier = "None";
 
             bool closeLoop = Mod.setting == null || Mod.setting.CloseTrackLoop;
+            var topology = Mod.setting != null ? Mod.setting.TrackTopology : Setting.TrackTopologyMode.RingAndSpokes;
+            bool groupByDistrict = (Mod.setting == null || Mod.setting.GroupTracksByDistrict) && districtEntity == Entity.Null;
+            summary.TopologyUsed = topology.ToString();
 
             int nextSegId = 1;
             var proposed = new List<ProposedTrackSegment>();
 
             // Underground-only auto track routing between underground station portals (yards & surface/elevated stations remain manual)
-            BuildTierTrackConnections(groups, "Underground", closeLoop, proposed, ref nextSegId, ref heightData);
+            BuildUndergroundTopology(groups, "Underground", topology, groupByDistrict, closeLoop, proposed, ref nextSegId, ref heightData);
 
             // Splice any leftover isolated underground station portals cleanly onto the underground network
             ConnectStrandedPortalsToMainline(portals, proposed, ref nextSegId, ref heightData);
@@ -514,15 +521,19 @@ namespace AutoSubwayLines
             return spans.Count;
         }
 
-        private void BuildTierTrackConnections(
+        private void BuildUndergroundTopology(
             List<StationPortalGroup> groups,
             string tier,
+            Setting.TrackTopologyMode topology,
+            bool groupByDistrict,
             bool closeLoop,
             List<ProposedTrackSegment> proposed,
             ref int nextSegId,
             ref TerrainHeightData heightData)
         {
-            var tierStations = new List<StationPortalGroup>();
+            var unconnectedStations = new List<StationPortalGroup>();
+            var connectedIslandBuckets = new Dictionary<int, List<StationPortalGroup>>();
+
             for (int i = 0; i < groups.Count; i++)
             {
                 var grp = groups[i];
@@ -534,16 +545,109 @@ namespace AutoSubwayLines
                 {
                     if (!grp.Portals[p].Used) { hasFree = true; break; }
                 }
-                if (hasFree)
-                    tierStations.Add(grp);
+                if (!hasFree)
+                    continue;
+
+                if (!grp.HasConnectedEnd)
+                {
+                    unconnectedStations.Add(grp);
+                }
+                else if (grp.Portals.Count > 0)
+                {
+                    int isl = grp.Portals[0].IslandId;
+                    if (!connectedIslandBuckets.TryGetValue(isl, out var islList))
+                    {
+                        islList = new List<StationPortalGroup>();
+                        connectedIslandBuckets[isl] = islList;
+                    }
+                    islList.Add(grp);
+                }
             }
 
-            if (tierStations.Count < 2)
+            // 1. Connect newly placed / unattached underground stations with chosen topology
+            if (unconnectedStations.Count >= 2)
+            {
+                // Optional per-district grouping when running citywide across >= 2 painted districts
+                if (groupByDistrict)
+                {
+                    var buckets = new Dictionary<Entity, List<StationPortalGroup>>();
+                    var paintedDistricts = new HashSet<Entity>();
+                    for (int i = 0; i < unconnectedStations.Count; i++)
+                    {
+                        var st = unconnectedStations[i];
+                        if (st.DistrictEntity != Entity.Null)
+                            paintedDistricts.Add(st.DistrictEntity);
+                        if (!buckets.TryGetValue(st.DistrictEntity, out var list))
+                        {
+                            list = new List<StationPortalGroup>();
+                            buckets[st.DistrictEntity] = list;
+                        }
+                        list.Add(st);
+                    }
+
+                    if (paintedDistricts.Count >= 2 || (paintedDistricts.Count >= 1 && buckets.ContainsKey(Entity.Null)))
+                    {
+                        var components = new List<List<StationPortalGroup>>();
+                        foreach (var kvp in buckets)
+                        {
+                            var comp = kvp.Value;
+                            components.Add(comp);
+                            if (comp.Count >= 2)
+                                BuildStationSetTopology(comp, topology, closeLoop, proposed, ref nextSegId, ref heightData);
+                        }
+
+                        ConnectStationComponentsMST(components, proposed, ref nextSegId, ref heightData);
+                        unconnectedStations.Clear();
+                    }
+                }
+
+                if (unconnectedStations.Count >= 2)
+                    BuildStationSetTopology(unconnectedStations, topology, closeLoop, proposed, ref nextSegId, ref heightData);
+            }
+
+            // 2. If multiple separate already-connected station islands remain in scope, bridge those islands (never looping within the same island)
+            if (connectedIslandBuckets.Count >= 2)
+            {
+                var islandComps = new List<List<StationPortalGroup>>(connectedIslandBuckets.Values);
+                ConnectStationComponentsMST(islandComps, proposed, ref nextSegId, ref heightData);
+            }
+        }
+
+        private void BuildStationSetTopology(
+            List<StationPortalGroup> stations,
+            Setting.TrackTopologyMode topology,
+            bool closeLoop,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
+            if (stations.Count < 2)
                 return;
 
-            // Nearest-Neighbor TSP + 2-opt ordering so metro stations form a clean non-crossing ring/corridor
-            var ordered = OrderStationsTSP(tierStations, closeLoop);
+            if (topology == Setting.TrackTopologyMode.RingAndSpokes && stations.Count >= 6)
+            {
+                BuildRingAndSpokesTopology(stations, closeLoop, proposed, ref nextSegId, ref heightData);
+                return;
+            }
 
+            if (topology == Setting.TrackTopologyMode.CrossTrunks && stations.Count >= 5)
+            {
+                BuildCrossTrunksTopology(stations, proposed, ref nextSegId, ref heightData);
+                return;
+            }
+
+            // SingleLoop / small station set fallback: heading-aware tour
+            var ordered = OrderStationsHeadingAware(stations, closeLoop);
+            ConnectStationChain(ordered, closeLoop, proposed, ref nextSegId, ref heightData);
+        }
+
+        private void ConnectStationChain(
+            List<StationPortalGroup> ordered,
+            bool closeLoop,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
             for (int i = 0; i + 1 < ordered.Count; i++)
             {
                 if (TryPickAlignedPortalPair(ordered[i], ordered[i + 1], proposed, out var pA, out var pB))
@@ -554,7 +658,7 @@ namespace AutoSubwayLines
                 }
             }
 
-            if (closeLoop && ordered.Count >= 2)
+            if (closeLoop && ordered.Count >= 3)
             {
                 if (TryPickAlignedPortalPair(ordered[ordered.Count - 1], ordered[0], proposed, out var pLast, out var pFirst))
                 {
@@ -565,17 +669,333 @@ namespace AutoSubwayLines
             }
         }
 
+        private void BuildRingAndSpokesTopology(
+            List<StationPortalGroup> stations,
+            bool closeLoop,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
+            float2 centroid = ComputeCentroidXZ(stations);
+            var byRadius = new List<(StationPortalGroup grp, float distSq)>(stations.Count);
+            for (int i = 0; i < stations.Count; i++)
+                byRadius.Add((stations[i], math.distancesq(stations[i].CenterPos.xz, centroid)));
+            byRadius.Sort((a, b) => a.distSq.CompareTo(b.distSq));
+
+            int coreCount = math.clamp((int)math.round(stations.Count * 0.45f), 4, 8);
+            if (stations.Count - coreCount < 2)
+                coreCount = stations.Count;
+
+            var coreStations = new List<StationPortalGroup>(coreCount);
+            var outerStations = new List<StationPortalGroup>(stations.Count - coreCount);
+            for (int i = 0; i < byRadius.Count; i++)
+            {
+                if (i < coreCount) coreStations.Add(byRadius[i].grp);
+                else outerStations.Add(byRadius[i].grp);
+            }
+
+            // Build compact Inner Ring around downtown core
+            var coreOrdered = OrderStationsHeadingAware(coreStations, closeLoop);
+            ConnectStationChain(coreOrdered, closeLoop, proposed, ref nextSegId, ref heightData);
+
+            if (outerStations.Count == 0)
+                return;
+
+            // Resolve inner ring crossings before checking Mid-Ring JointNodes
+            ResolveTrackCrossings(proposed, ref heightData);
+
+            // Partition outer stations into 2-4 angular radial sectors and build outward spokes
+            var outerWithAngles = new List<(StationPortalGroup grp, float angle)>(outerStations.Count);
+            for (int i = 0; i < outerStations.Count; i++)
+            {
+                float2 d = outerStations[i].CenterPos.xz - centroid;
+                outerWithAngles.Add((outerStations[i], math.atan2(d.y, d.x)));
+            }
+            outerWithAngles.Sort((a, b) => a.angle.CompareTo(b.angle));
+
+            int targetSpokes = math.clamp((int)math.ceil(outerStations.Count / 3f), 2, 4);
+            var spokes = new List<List<StationPortalGroup>>(targetSpokes);
+            int baseSize = outerWithAngles.Count / targetSpokes;
+            int remainder = outerWithAngles.Count % targetSpokes;
+            int cursor = 0;
+            for (int s = 0; s < targetSpokes && cursor < outerWithAngles.Count; s++)
+            {
+                int sz = baseSize + (s < remainder ? 1 : 0);
+                if (sz <= 0) continue;
+                var spList = new List<StationPortalGroup>(sz);
+                for (int k = 0; k < sz; k++)
+                    spList.Add(outerWithAngles[cursor++].grp);
+
+                // Sort inward -> outward by distance from centroid
+                spList.Sort((a, b) => math.distancesq(a.CenterPos.xz, centroid).CompareTo(math.distancesq(b.CenterPos.xz, centroid)));
+                spokes.Add(spList);
+            }
+
+            for (int s = 0; s < spokes.Count; s++)
+            {
+                var spoke = spokes[s];
+                ConnectStationChain(spoke, closeLoop: false, proposed, ref nextSegId, ref heightData);
+                ConnectStationToTargets(spoke[0], coreOrdered, proposed, ref nextSegId, ref heightData);
+            }
+        }
+
+        private void BuildCrossTrunksTopology(
+            List<StationPortalGroup> stations,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
+            float2 centroid = ComputeCentroidXZ(stations);
+
+            // Principal axis via 2D covariance
+            float sxx = 0f, szz = 0f, sxz = 0f;
+            for (int i = 0; i < stations.Count; i++)
+            {
+                float2 d = stations[i].CenterPos.xz - centroid;
+                sxx += d.x * d.x;
+                szz += d.y * d.y;
+                sxz += d.x * d.y;
+            }
+            float theta = 0.5f * math.atan2(2f * sxz, sxx - szz);
+            float2 axisU = new float2(math.cos(theta), math.sin(theta));
+            float2 axisV = new float2(-axisU.y, axisU.x);
+
+            var trunkU = new List<StationPortalGroup>();
+            var trunkV = new List<StationPortalGroup>();
+            for (int i = 0; i < stations.Count; i++)
+            {
+                float2 d = stations[i].CenterPos.xz - centroid;
+                float uDistToAxis = math.abs(math.dot(d, axisV));
+                float vDistToAxis = math.abs(math.dot(d, axisU));
+                if (uDistToAxis <= vDistToAxis)
+                    trunkU.Add(stations[i]);
+                else
+                    trunkV.Add(stations[i]);
+            }
+
+            // Rebalance if heavily skewed (< 2 stations in one axis)
+            if (trunkU.Count < 2 || trunkV.Count < 2)
+            {
+                var orderedFallback = OrderStationsHeadingAware(stations, closeLoop: false);
+                ConnectStationChain(orderedFallback, closeLoop: false, proposed, ref nextSegId, ref heightData);
+                return;
+            }
+
+            trunkU.Sort((a, b) => math.dot(a.CenterPos.xz - centroid, axisU).CompareTo(math.dot(b.CenterPos.xz - centroid, axisU)));
+            trunkV.Sort((a, b) => math.dot(a.CenterPos.xz - centroid, axisV).CompareTo(math.dot(b.CenterPos.xz - centroid, axisV)));
+
+            ConnectStationChain(trunkU, closeLoop: false, proposed, ref nextSegId, ref heightData);
+            ConnectStationChain(trunkV, closeLoop: false, proposed, ref nextSegId, ref heightData);
+
+            // Connect the two perpendicular trunks via closest central station pair so trains/riders can transfer between trunks
+            StationPortalGroup bestA = null, bestB = null;
+            float bestDistSq = float.MaxValue;
+            for (int i = 0; i < trunkU.Count; i++)
+            {
+                for (int j = 0; j < trunkV.Count; j++)
+                {
+                    float dSq = math.distancesq(trunkU[i].CenterPos.xz, trunkV[j].CenterPos.xz);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestA = trunkU[i];
+                        bestB = trunkV[j];
+                    }
+                }
+            }
+            if (bestA != null && bestB != null)
+                ConnectStationToTargets(bestA, new List<StationPortalGroup> { bestB }, proposed, ref nextSegId, ref heightData);
+        }
+
+        private void ConnectStationComponentsMST(
+            List<List<StationPortalGroup>> components,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
+            if (components.Count < 2)
+                return;
+
+            var linked = new HashSet<int> { 0 };
+            while (linked.Count < components.Count)
+            {
+                int bestComp = -1;
+                StationPortalGroup bestFrom = null;
+                StationPortalGroup bestTo = null;
+                float bestDistSq = float.MaxValue;
+
+                foreach (int aIdx in linked)
+                {
+                    var compA = components[aIdx];
+                    for (int bIdx = 0; bIdx < components.Count; bIdx++)
+                    {
+                        if (linked.Contains(bIdx))
+                            continue;
+                        var compB = components[bIdx];
+                        for (int i = 0; i < compA.Count; i++)
+                        {
+                            for (int j = 0; j < compB.Count; j++)
+                            {
+                                float dSq = math.distancesq(compA[i].CenterPos.xz, compB[j].CenterPos.xz);
+                                if (dSq < bestDistSq)
+                                {
+                                    bestDistSq = dSq;
+                                    bestComp = bIdx;
+                                    bestFrom = compA[i];
+                                    bestTo = compB[j];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (bestComp < 0 || bestFrom == null || bestTo == null)
+                    break;
+
+                ConnectStationToTargets(bestFrom, new List<StationPortalGroup> { bestTo }, proposed, ref nextSegId, ref heightData);
+                linked.Add(bestComp);
+            }
+        }
+
+        private void ConnectStationToTargets(
+            StationPortalGroup sourceStation,
+            List<StationPortalGroup> targets,
+            List<ProposedTrackSegment> proposed,
+            ref int nextSegId,
+            ref TerrainHeightData heightData)
+        {
+            // 1. Prefer free -> free portal pair between sourceStation and nearest compatible target station
+            OpenPortalInfo bestSrc = null;
+            OpenPortalInfo bestDst = null;
+            float bestScore = float.MinValue;
+
+            for (int t = 0; t < targets.Count; t++)
+            {
+                var targetGrp = targets[t];
+                if (targetGrp.BuildingEntity == sourceStation.BuildingEntity)
+                    continue;
+
+                float3 ab = math.normalizesafe(new float3(targetGrp.CenterPos.x - sourceStation.CenterPos.x, 0f, targetGrp.CenterPos.z - sourceStation.CenterPos.z), new float3(0, 0, 1));
+                for (int i = 0; i < sourceStation.Portals.Count; i++)
+                {
+                    var pS = sourceStation.Portals[i];
+                    for (int j = 0; j < targetGrp.Portals.Count; j++)
+                    {
+                        var pD = targetGrp.Portals[j];
+                        float dist = math.distance(pS.Position.xz, pD.Position.xz);
+                        float alignS = math.dot(pS.OutwardDir.xz, ab.xz);
+                        float alignD = math.dot(pD.OutwardDir.xz, -ab.xz);
+                        if (alignD < 0.25f && pD.Used)
+                            continue; // Keep Y-switch junctions on already-used portals reasonably acute
+                        int crossCount = CountProposedCrossings2D(pS.Position.xz, pD.Position.xz, proposed);
+                        float freeBonus = (!pS.Used ? 400f : 0f) + (!pD.Used ? 400f : 0f);
+                        float score = freeBonus + (alignS + alignD) * 240f - dist * 0.25f - crossCount * 1500f;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestSrc = pS;
+                            bestDst = pD;
+                        }
+                    }
+                }
+            }
+
+            if (bestSrc != null && bestDst != null)
+            {
+                bestSrc.Used = true;
+                bestDst.Used = true;
+                proposed.Add(CreateProposedSegment(nextSegId++, bestSrc, bestDst, isDepotSpur: false, ref heightData));
+                return;
+            }
+
+            // 2. Fallback: splice cleanly onto a bitwise-exact planned JointNode along the ring/trunk with an acute tangent
+            OpenPortalInfo freeSrc = null;
+            for (int i = 0; i < sourceStation.Portals.Count; i++)
+            {
+                if (!sourceStation.Portals[i].Used) { freeSrc = sourceStation.Portals[i]; break; }
+            }
+            if (freeSrc == null && sourceStation.Portals.Count > 0)
+                freeSrc = sourceStation.Portals[0];
+            if (freeSrc == null)
+                return;
+
+            float bestJScore = float.MinValue;
+            OpenPortalInfo bestJTarget = null;
+            for (int p = 0; p < proposed.Count; p++)
+            {
+                var pSeg = proposed[p];
+                for (int k = 1; k + 1 < pSeg.JointNodes.Count; k++)
+                {
+                    var jn = pSeg.JointNodes[k];
+                    float dist = math.distance(freeSrc.Position.xz, jn.Pos.xz);
+                    if (dist < 60f)
+                        continue;
+
+                    float2 toJoint = math.normalizesafe(jn.Pos.xz - freeSrc.Position.xz, new float2(0, 1));
+                    float dotFwd = math.dot(toJoint, jn.Fwd.xz);
+                    float dotRev = math.dot(toJoint, -jn.Fwd.xz);
+                    float bestDot = math.max(dotFwd, dotRev);
+                    if (bestDot < 0.65f)
+                        continue;
+
+                    float3 arrivalOut = dotFwd >= dotRev ? -jn.Fwd : jn.Fwd;
+                    float srcAlign = math.dot(freeSrc.OutwardDir.xz, toJoint);
+                    int crossCount = CountProposedCrossings2D(freeSrc.Position.xz, jn.Pos.xz, proposed);
+                    float jScore = bestDot * 300f + srcAlign * 200f - dist * 0.25f - crossCount * 1500f;
+                    if (jScore > bestJScore)
+                    {
+                        bestJScore = jScore;
+                        bestJTarget = new OpenPortalInfo
+                        {
+                            NodeEntity = Entity.Null,
+                            BuildingEntity = Entity.Null,
+                            Label = ModLocalization.Translate("AutoSubwayLines.Status.MainlineJunction", "Mainline Junction"),
+                            Position = jn.Pos,
+                            Elevation = jn.Elev,
+                            OutwardDir = arrivalOut,
+                            IsDepot = false
+                        };
+                    }
+                }
+            }
+
+            if (bestJTarget != null)
+            {
+                freeSrc.Used = true;
+                proposed.Add(CreateProposedSegment(nextSegId++, freeSrc, bestJTarget, isDepotSpur: false, ref heightData));
+            }
+        }
+
+        private static float2 ComputeCentroidXZ(List<StationPortalGroup> stations)
+        {
+            float2 sum = float2.zero;
+            for (int i = 0; i < stations.Count; i++)
+                sum += stations[i].CenterPos.xz;
+            return sum / math.max(1, stations.Count);
+        }
+
         private void ConnectStrandedPortalsToMainline(
             List<OpenPortalInfo> portals,
             List<ProposedTrackSegment> proposed,
             ref int nextSegId,
             ref TerrainHeightData heightData)
         {
-            // 1. Pair leftover unused underground station portals with compatible underground portals
+            // Keep intentional terminal ends of spokes, cross-trunks, and open corridors intact;
+            // only rescue stations that have zero portals attached to any existing track or proposed track yet.
+            var connectedStations = new HashSet<Entity>();
+            for (int i = 0; i < portals.Count; i++)
+            {
+                if ((portals[i].Used || portals[i].HasConnectedEnd) && portals[i].BuildingEntity != Entity.Null)
+                    connectedStations.Add(portals[i].BuildingEntity);
+            }
+
+            // 1. Pair remaining isolated underground stations with another compatible portal on a different station/island
             for (int i = 0; i < portals.Count; i++)
             {
                 var pA = portals[i];
                 if (pA.Used || pA.IsDepot || !pA.InSelectedDistrict || pA.ElevationTier != "Underground")
+                    continue;
+                if (connectedStations.Contains(pA.BuildingEntity))
                     continue;
 
                 OpenPortalInfo bestOther = null;
@@ -586,7 +1006,7 @@ namespace AutoSubwayLines
                     var pB = portals[j];
                     if (pB.Used || pB.IsDepot || pB.BuildingEntity == pA.BuildingEntity)
                         continue;
-                    if (pB.ElevationTier != "Underground")
+                    if (pB.ElevationTier != "Underground" || pB.IslandId == pA.IslandId)
                         continue;
 
                     float dist = math.distance(pA.Position.xz, pB.Position.xz);
@@ -608,20 +1028,25 @@ namespace AutoSubwayLines
                 {
                     pA.Used = true;
                     bestOther.Used = true;
+                    connectedStations.Add(pA.BuildingEntity);
+                    connectedStations.Add(bestOther.BuildingEntity);
                     proposed.Add(CreateProposedSegment(nextSegId++, pA, bestOther, isDepotSpur: false, ref heightData));
                 }
             }
 
-            // 2. If any underground station portal still remains open (e.g., odd multi-platform hub), splice smoothly onto nearest underground mainline node
+            // 2. Splice any still-isolated station cleanly onto nearest existing underground mainline node
             for (int i = 0; i < portals.Count; i++)
             {
                 var pA = portals[i];
                 if (pA.Used || pA.IsDepot || !pA.InSelectedDistrict || pA.ElevationTier != "Underground")
                     continue;
+                if (connectedStations.Contains(pA.BuildingEntity))
+                    continue;
 
                 if (TryFindTangentialMainlineNode(pA, requireStationIsland: false, proposed, ref heightData, out var nodeTarget))
                 {
                     pA.Used = true;
+                    connectedStations.Add(pA.BuildingEntity);
                     proposed.Add(CreateProposedSegment(nextSegId++, pA, nodeTarget, isDepotSpur: false, ref heightData));
                 }
             }
@@ -649,15 +1074,18 @@ namespace AutoSubwayLines
                 if (edges == null || edges.Count < 2)
                     continue;
 
-                bool allBuilding = true;
+                bool anyBuilding = false;
+                bool sameIsland = false;
                 bool onStationIsland = false;
                 for (int e = 0; e < edges.Count; e++)
                 {
-                    if (!edges[e].IsBuildingOwned) allBuilding = false;
+                    if (edges[e].IsBuildingOwned) anyBuilding = true;
+                    if (edges[e].IslandId == fromPortal.IslandId) sameIsland = true;
                     if (edges[e].IslandId >= 0 && edges[e].IslandId < _assigner.Islands.Count && _assigner.Islands[edges[e].IslandId].Stations.Count > 0)
                         onStationIsland = true;
                 }
-                if (allBuilding || (requireStationIsland && !onStationIsland))
+                // Never splice onto another station's doorway or back onto the portal's own already-connected island!
+                if (anyBuilding || sameIsland || (requireStationIsland && !onStationIsland))
                     continue;
                 if (!EntityManager.HasComponent<Game.Net.Node>(nodeEnt))
                     continue;
@@ -735,14 +1163,28 @@ namespace AutoSubwayLines
 
                 bool inDistrict = districtFilter == Entity.Null || IsPointInDistrict(districtFilter, hub.Position);
 
+                // Check whether any seed edge on this station/yard already connects out to external track (Count >= 2)
+                bool hasConnectedEnd = false;
+                for (int e = 0; e < hub.SeedEdges.Count; e++)
+                {
+                    if (!_scanner.EdgeLookup.TryGetValue(hub.SeedEdges[e], out var recCheck))
+                        continue;
+                    if ((recCheck.StartNode != Entity.Null && _scanner.NodeToEdges.TryGetValue(recCheck.StartNode, out var sInc) && sInc.Count >= 2) ||
+                        (recCheck.EndNode != Entity.Null && _scanner.NodeToEdges.TryGetValue(recCheck.EndNode, out var eInc) && eInc.Count >= 2))
+                    {
+                        hasConnectedEnd = true;
+                        break;
+                    }
+                }
+
                 // Find open dead-end nodes (Count == 1) reachable along edges attached directly to this hub
                 for (int e = 0; e < hub.SeedEdges.Count; e++)
                 {
                     if (!_scanner.EdgeLookup.TryGetValue(hub.SeedEdges[e], out var rec))
                         continue;
 
-                    TryAddOpenPortalNode(rec.StartNode, rec, hub, label, inDistrict, portals, seenNodes, ref heightData);
-                    TryAddOpenPortalNode(rec.EndNode, rec, hub, label, inDistrict, portals, seenNodes, ref heightData);
+                    TryAddOpenPortalNode(rec.StartNode, rec, hub, label, inDistrict, hasConnectedEnd, portals, seenNodes, ref heightData);
+                    TryAddOpenPortalNode(rec.EndNode, rec, hub, label, inDistrict, hasConnectedEnd, portals, seenNodes, ref heightData);
                 }
             }
 
@@ -755,6 +1197,7 @@ namespace AutoSubwayLines
             SubwayHubInfo hub,
             string label,
             bool inDistrict,
+            bool hasConnectedEnd,
             List<OpenPortalInfo> portals,
             HashSet<Entity> seenNodes,
             ref TerrainHeightData heightData)
@@ -786,6 +1229,7 @@ namespace AutoSubwayLines
                 IslandId = attachedEdge.IslandId,
                 IsDepot = hub.IsDepot,
                 InSelectedDistrict = inDistrict,
+                HasConnectedEnd = hasConnectedEnd,
                 ElevationTier = tier
             });
         }
@@ -807,6 +1251,7 @@ namespace AutoSubwayLines
                         CenterPos = p.Position,
                         IsDepot = p.IsDepot,
                         InSelectedDistrict = p.InSelectedDistrict,
+                        HasConnectedEnd = p.HasConnectedEnd,
                         ElevationTier = p.ElevationTier
                     };
                     dict[p.BuildingEntity] = grp;
@@ -822,9 +1267,39 @@ namespace AutoSubwayLines
                 for (int p = 0; p < grp.Portals.Count; p++)
                     sum += grp.Portals[p].Position;
                 grp.CenterPos = sum / math.max(1, grp.Portals.Count);
+                grp.DistrictEntity = ResolveDistrictAtPosition(grp.CenterPos, grp.BuildingEntity, out grp.DistrictName);
             }
 
             return list;
+        }
+
+        private Entity ResolveDistrictAtPosition(float3 pos, Entity buildingEntity, out string districtName)
+        {
+            districtName = "";
+            if (buildingEntity != Entity.Null && EntityManager.HasComponent<CurrentDistrict>(buildingEntity))
+            {
+                Entity dEnt = EntityManager.GetComponentData<CurrentDistrict>(buildingEntity).m_District;
+                if (dEnt != Entity.Null)
+                {
+                    districtName = GetBuildingLabel(dEnt, "District");
+                    return dEnt;
+                }
+            }
+
+            if (_districtQuery.IsEmptyIgnoreFilter)
+                return Entity.Null;
+
+            using var districts = _districtQuery.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < districts.Length; i++)
+            {
+                if (IsPointInDistrict(districts[i], pos))
+                {
+                    districtName = GetBuildingLabel(districts[i], "District");
+                    return districts[i];
+                }
+            }
+
+            return Entity.Null;
         }
 
         private int CountDisconnectedStations(List<StationPortalGroup> groups)
@@ -839,7 +1314,25 @@ namespace AutoSubwayLines
             return count;
         }
 
-        private static List<StationPortalGroup> OrderStationsTSP(List<StationPortalGroup> input, bool closeLoop)
+        private static float StationChordCost(StationPortalGroup a, StationPortalGroup b)
+        {
+            float dist = math.distance(a.CenterPos.xz, b.CenterPos.xz);
+            float3 ab = math.normalizesafe(new float3(b.CenterPos.x - a.CenterPos.x, 0f, b.CenterPos.z - a.CenterPos.z), new float3(0, 0, 1));
+            float bestAlignSum = -2f;
+            for (int i = 0; i < a.Portals.Count; i++)
+            {
+                for (int j = 0; j < b.Portals.Count; j++)
+                {
+                    float align = math.dot(a.Portals[i].OutwardDir.xz, ab.xz) + math.dot(b.Portals[j].OutwardDir.xz, -ab.xz);
+                    if (align > bestAlignSum)
+                        bestAlignSum = align;
+                }
+            }
+            // Penalize S-turns / opposite-facing headings lightly while keeping primary proximity ordering clean
+            return dist + (2f - bestAlignSum) * 95f;
+        }
+
+        private static List<StationPortalGroup> OrderStationsHeadingAware(List<StationPortalGroup> input, bool closeLoop)
         {
             var remaining = new List<StationPortalGroup>(input);
             var ordered = new List<StationPortalGroup>(input.Count);
@@ -858,13 +1351,13 @@ namespace AutoSubwayLines
             {
                 var last = ordered[ordered.Count - 1];
                 int bestIdx = 0;
-                float bestDist = float.MaxValue;
+                float bestCost = float.MaxValue;
                 for (int i = 0; i < remaining.Count; i++)
                 {
-                    float d = math.distancesq(last.CenterPos.xz, remaining[i].CenterPos.xz);
-                    if (d < bestDist)
+                    float c = StationChordCost(last, remaining[i]);
+                    if (c < bestCost)
                     {
-                        bestDist = d;
+                        bestCost = c;
                         bestIdx = i;
                     }
                 }
@@ -872,13 +1365,13 @@ namespace AutoSubwayLines
                 remaining.RemoveAt(bestIdx);
             }
 
-            // 2-opt pass to uncross loops and minimize chord intersections
+            // 2-opt pass minimizing distance, crossings, and tight heading reversals
             if (ordered.Count >= 4)
             {
                 bool improved = true;
                 int passes = 0;
                 int maxJLimit = closeLoop ? ordered.Count : ordered.Count - 1;
-                while (improved && passes++ < 20)
+                while (improved && passes++ < 24)
                 {
                     improved = false;
                     for (int i = 0; i < ordered.Count - 1; i++)
@@ -893,11 +1386,11 @@ namespace AutoSubwayLines
                             float2 b0 = ordered[j].CenterPos.xz;
                             float2 b1 = ordered[nextJ].CenterPos.xz;
 
-                            float curCrossPen = TrySegmentIntersect2D(a0, a1, b0, b1, out _, out _, out _) ? 500f : 0f;
-                            float altCrossPen = TrySegmentIntersect2D(a0, b0, a1, b1, out _, out _, out _) ? 500f : 0f;
+                            float curCrossPen = TrySegmentIntersect2D(a0, a1, b0, b1, out _, out _, out _) ? 600f : 0f;
+                            float altCrossPen = TrySegmentIntersect2D(a0, b0, a1, b1, out _, out _, out _) ? 600f : 0f;
 
-                            float cur = math.distance(a0, a1) + math.distance(b0, b1) + curCrossPen;
-                            float alt = math.distance(a0, b0) + math.distance(a1, b1) + altCrossPen;
+                            float cur = StationChordCost(ordered[i], ordered[i + 1]) + StationChordCost(ordered[j], ordered[nextJ]) + curCrossPen;
+                            float alt = StationChordCost(ordered[i], ordered[j]) + StationChordCost(ordered[i + 1], ordered[nextJ]) + altCrossPen;
 
                             if (alt + 1f < cur)
                             {
@@ -990,22 +1483,30 @@ namespace AutoSubwayLines
             var spans = BuildDubinsTrackSpans(seg, ref heightData);
             float totalLen = 0f;
             var previewPts = new List<PlannedPathPoint>(spans.Count * 4 + 1);
+            var joints = new List<(float3 Pos, float3 Fwd, float Elev)>(spans.Count + 1);
             for (int i = 0; i < spans.Count; i++)
             {
                 var sp = spans[i];
                 totalLen += sp.Length;
                 if (i == 0)
+                {
                     previewPts.Add(new PlannedPathPoint { x = sp.Curve.a.x, y = sp.Curve.a.y, z = sp.Curve.a.z });
+                    float3 f0 = math.normalizesafe(sp.Curve.b - sp.Curve.a, seg.StartOutDir);
+                    joints.Add((sp.Curve.a, f0, sp.ElevStart));
+                }
                 for (int k = 1; k <= 4; k++)
                 {
                     float3 pt = MathUtils.Position(sp.Curve, k / 4f);
                     previewPts.Add(new PlannedPathPoint { x = pt.x, y = pt.y, z = pt.z });
                 }
+                float3 fEnd = math.normalizesafe(sp.Curve.d - sp.Curve.c, -seg.EndOutDir);
+                joints.Add((sp.Curve.d, fEnd, sp.ElevEnd));
             }
 
             seg.LengthMeters = totalLen;
             seg.SpanCount = math.max(1, spans.Count);
             seg.PreviewPoints = previewPts;
+            seg.JointNodes = joints;
 
             if (previewPts.Count > 0)
                 seg.FocusPoint = previewPts[previewPts.Count / 2];
@@ -1244,12 +1745,14 @@ namespace AutoSubwayLines
             float2 aStart = segA.StartPos.xz;
             float2 aEnd = segA.EndPos.xz;
 
-            // ONLY ignore endpoint intersections when both segments actually connect to the SAME node entity.
+            // ONLY ignore endpoint intersections when both segments share the same node entity OR identical Y-junction joint coordinate.
             // Never ignore an unshared track crossing right across another station's portal!
-            bool shareAStart = segA.StartNodeEntity != Entity.Null &&
-                               (segA.StartNodeEntity == segB.StartNodeEntity || segA.StartNodeEntity == segB.EndNodeEntity);
-            bool shareAEnd = segA.EndNodeEntity != Entity.Null &&
-                             (segA.EndNodeEntity == segB.StartNodeEntity || segA.EndNodeEntity == segB.EndNodeEntity);
+            bool shareAStart = (segA.StartNodeEntity != Entity.Null &&
+                                (segA.StartNodeEntity == segB.StartNodeEntity || segA.StartNodeEntity == segB.EndNodeEntity)) ||
+                               IsJointEndpointShared(segA.StartPos, segB);
+            bool shareAEnd = (segA.EndNodeEntity != Entity.Null &&
+                              (segA.EndNodeEntity == segB.StartNodeEntity || segA.EndNodeEntity == segB.EndNodeEntity)) ||
+                             IsJointEndpointShared(segA.EndPos, segB);
 
             for (int i = 0; i + 1 < ptsA.Count; i++)
             {
@@ -1283,6 +1786,21 @@ namespace AutoSubwayLines
                 }
             }
 
+            return false;
+        }
+
+        private static bool IsJointEndpointShared(float3 endpointPos, ProposedTrackSegment other)
+        {
+            if (math.distancesq(endpointPos, other.StartPos) < 0.04f || math.distancesq(endpointPos, other.EndPos) < 0.04f)
+                return true;
+            if (other.JointNodes != null)
+            {
+                for (int i = 0; i < other.JointNodes.Count; i++)
+                {
+                    if (math.distancesq(endpointPos, other.JointNodes[i].Pos) < 0.04f)
+                        return true;
+                }
+            }
             return false;
         }
 

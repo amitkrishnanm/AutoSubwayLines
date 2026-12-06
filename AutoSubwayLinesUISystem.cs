@@ -64,6 +64,10 @@ namespace AutoSubwayLines
         private ValueBinding<string> m_TrackPlanJson;
         private ValueBinding<string> m_TrackStatusMessage;
         private ValueBinding<bool> m_CloseTrackLoop;
+        private ValueBinding<string> m_TrackTopology;
+        private ValueBinding<bool> m_GroupTracksByDistrict;
+        private ValueBinding<bool> m_PerDistrictLines;
+        private ValueBinding<bool> m_BidirectionalRingLoops;
 
         private EntityQuery _districtQuery;
         private SubwayLineGenerator _generator;
@@ -122,6 +126,10 @@ namespace AutoSubwayLines
             AddBinding(m_TrackPlanJson = new ValueBinding<string>(kGroup, "trackPlanJson", "{}"));
             AddBinding(m_TrackStatusMessage = new ValueBinding<string>(kGroup, "trackStatusMessage", ""));
             AddBinding(m_CloseTrackLoop = new ValueBinding<bool>(kGroup, "closeTrackLoop", true));
+            AddBinding(m_TrackTopology = new ValueBinding<string>(kGroup, "trackTopology", "ringSpokes"));
+            AddBinding(m_GroupTracksByDistrict = new ValueBinding<bool>(kGroup, "groupTracksByDistrict", true));
+            AddBinding(m_PerDistrictLines = new ValueBinding<bool>(kGroup, "perDistrictLines", true));
+            AddBinding(m_BidirectionalRingLoops = new ValueBinding<bool>(kGroup, "bidirectionalRingLoops", false));
 
             AddBinding(new TriggerBinding(kGroup, "previewTrackPlan", () => GetTrackConnector()?.RequestPreviewTrackPlan(ResolveDistrictEntity(m_SelectedDistrict.value))));
             AddBinding(new TriggerBinding(kGroup, "discardTrackPlan", () => GetTrackConnector()?.RequestDiscardTrackPlan()));
@@ -130,6 +138,10 @@ namespace AutoSubwayLines
             AddBinding(new TriggerBinding<int, bool>(kGroup, "toggleTrackSegment", (segId, en) => GetTrackConnector()?.ToggleTrackSegment(segId, en)));
             AddBinding(new TriggerBinding<int>(kGroup, "hoverTrackSegment", id => HoveredTrackSegmentId = id));
             AddBinding(new TriggerBinding<bool>(kGroup, "setCloseTrackLoop", v => UpdateSettingBool(s => s.CloseTrackLoop = v, m_CloseTrackLoop, v)));
+            AddBinding(new TriggerBinding<string>(kGroup, "setTrackTopology", OnSetTrackTopology));
+            AddBinding(new TriggerBinding<bool>(kGroup, "setGroupTracksByDistrict", v => UpdateSettingBool(s => s.GroupTracksByDistrict = v, m_GroupTracksByDistrict, v)));
+            AddBinding(new TriggerBinding<bool>(kGroup, "setPerDistrictLines", v => UpdateSettingBool(s => s.PerDistrictLines = v, m_PerDistrictLines, v)));
+            AddBinding(new TriggerBinding<bool>(kGroup, "setBidirectionalRingLoops", v => UpdateSettingBool(s => s.BidirectionalRingLoops = v, m_BidirectionalRingLoops, v)));
 
             AddBinding(new TriggerBinding(kGroup, "togglePanel", OnTogglePanel));
             AddBinding(new TriggerBinding(kGroup, "openPanel", OpenPanel));
@@ -360,6 +372,29 @@ namespace AutoSubwayLines
             return Entity.Null;
         }
 
+        private static string TopologyToWire(Setting.TrackTopologyMode mode) => mode switch
+        {
+            Setting.TrackTopologyMode.CrossTrunks => "crossTrunks",
+            Setting.TrackTopologyMode.SingleLoop => "singleLoop",
+            _ => "ringSpokes"
+        };
+
+        private void OnSetTrackTopology(string mode)
+        {
+            var mapped = mode switch
+            {
+                "crossTrunks" => Setting.TrackTopologyMode.CrossTrunks,
+                "singleLoop" => Setting.TrackTopologyMode.SingleLoop,
+                _ => Setting.TrackTopologyMode.RingAndSpokes
+            };
+            if (Mod.setting != null)
+            {
+                Mod.setting.TrackTopology = mapped;
+                Mod.setting.ApplyAndSave();
+            }
+            m_TrackTopology?.Update(TopologyToWire(mapped));
+        }
+
         private void OnSetColorMode(string mode)
         {
             var s = Mod.setting;
@@ -456,6 +491,10 @@ namespace AutoSubwayLines
             m_HighlightDiagnostics?.Update(s.HighlightDiagnostics);
             m_AutoGenerateOnLoad?.Update(s.AutoGenerateOnLoad);
             m_CloseTrackLoop?.Update(s.CloseTrackLoop);
+            m_TrackTopology?.Update(TopologyToWire(s.TrackTopology));
+            m_GroupTracksByDistrict?.Update(s.GroupTracksByDistrict);
+            m_PerDistrictLines?.Update(s.PerDistrictLines);
+            m_BidirectionalRingLoops?.Update(s.BidirectionalRingLoops);
             m_SelectedSubwayVehicles?.Update(string.IsNullOrWhiteSpace(s.SelectedSubwayVehicles) ? "Default" : s.SelectedSubwayVehicles);
             m_DefaultTicketPrice?.Update(s.DefaultTicketPrice);
 
