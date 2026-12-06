@@ -116,4 +116,72 @@ namespace AutoSubwayLines
         public string EnergyType = "Electricity";
         public bool IsMultipleUnit;
     }
+
+    public struct TrackCrossingBump
+    {
+        public float CenterArcMeters;
+        public float HalfWidthLeft;
+        public float HalfWidthRight;
+        public float DeltaElevation;
+    }
+
+    public class ProposedTrackSegment
+    {
+        public int SegmentId;
+        public string FromLabel;
+        public string ToLabel;
+        public float LengthMeters;
+        public float StartElevation;
+        public float EndElevation;
+        public int SpanCount;
+        public int GradeSeparationCount;
+        public float MaxSeparationMeters;
+
+        /// <summary>
+        /// "Underground", "Elevated", "Ground", or "Ramp"
+        /// </summary>
+        public string ElevationMode = "Underground";
+
+        public bool IsDepotSpur;
+        public bool Enabled = true;
+        public PlannedPathPoint FocusPoint;
+
+        [JsonIgnore]
+        public Unity.Entities.Entity StartNodeEntity;
+        [JsonIgnore]
+        public Unity.Entities.Entity EndNodeEntity;
+        [JsonIgnore]
+        public float3 StartPos;
+        [JsonIgnore]
+        public float3 EndPos;
+        [JsonIgnore]
+        public float3 StartOutDir;
+        [JsonIgnore]
+        public float3 EndOutDir;
+
+        [JsonIgnore]
+        public List<TrackCrossingBump> CrossingBumps = new List<TrackCrossingBump>();
+
+        [JsonIgnore]
+        public List<PlannedPathPoint> PreviewPoints = new List<PlannedPathPoint>();
+    }
+
+    public class TrackConnectorSummary
+    {
+        public int OpenPortalCount;
+        public int StationPortalCount;
+        public int DepotPortalCount;
+        public int DisconnectedStationCount;
+        public int UndergroundStationCount;
+        public int ElevatedStationCount;
+        public int GroundStationCount;
+        public bool HasMixedElevationWarning;
+        public string ElevationTier = "None"; // "Underground", "Elevated", "Mixed", "None"
+        public string TrackPrefabName = "";
+        public float TotalPlannedMeters;
+        public int EstimatedSpanCount;
+        public int GradeSeparatedCrossingCount;
+        public string PrimaryWarning = "";
+        public List<ProposedTrackSegment> Segments = new List<ProposedTrackSegment>();
+    }
 }

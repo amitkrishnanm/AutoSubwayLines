@@ -23,12 +23,15 @@ namespace AutoSubwayLines
             ModLocalization.LoadAll(GameManager.instance.localizationManager, setting);
             AssetDatabase.global.LoadSettings(nameof(AutoSubwayLines), setting, new Setting(this));
 
-            // Run scanners and generator in Modification1 before GenerateObjectsSystem so actions
-            // execute cleanly even while the simulation is paused.
-            updateSystem.UpdateBefore<SubwayDepotFinderSystem, Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
-            updateSystem.UpdateBefore<SubwayNetworkScanner, Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
-            updateSystem.UpdateBefore<SubwayNetworkAssigner, Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
+            // Run scanners, track connector, and generator in Modification1 before GenerateNodesSystem/GenerateObjectsSystem
+            updateSystem.UpdateBefore<SubwayNetworkScanner, Game.Tools.GenerateNodesSystem>(SystemUpdatePhase.Modification1);
+            updateSystem.UpdateBefore<SubwayDepotFinderSystem, Game.Tools.GenerateNodesSystem>(SystemUpdatePhase.Modification1);
+            updateSystem.UpdateBefore<SubwayNetworkAssigner, Game.Tools.GenerateNodesSystem>(SystemUpdatePhase.Modification1);
+            updateSystem.UpdateBefore<SubwayTrackConnectorSystem, Game.Tools.GenerateNodesSystem>(SystemUpdatePhase.Modification1);
             updateSystem.UpdateBefore<SubwayLineGenerator, Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
+
+            // Destroy temporary CreationDefinition helper entities after GenerateEdgesSystem finishes in Modification2
+            updateSystem.UpdateAt<SubwayDefinitionCleanupSystem>(SystemUpdatePhase.Modification3);
 
             updateSystem.UpdateAt<AutoSubwayLinesUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<PlanSubwayOverlaySystem>(SystemUpdatePhase.Rendering);

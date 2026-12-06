@@ -74,6 +74,40 @@ interface SubwayVehicleInfo {
     IsMultipleUnit: boolean;
 }
 
+interface ProposedTrackSegment {
+    SegmentId: number;
+    FromLabel: string;
+    ToLabel: string;
+    LengthMeters: number;
+    StartElevation: number;
+    EndElevation: number;
+    SpanCount: number;
+    ElevationMode: string;
+    GradeSeparationCount?: number;
+    MaxSeparationMeters?: number;
+    IsDepotSpur: boolean;
+    Enabled: boolean;
+    FocusPoint?: { x: number; y: number; z: number };
+}
+
+interface TrackConnectorSummary {
+    OpenPortalCount: number;
+    StationPortalCount: number;
+    DepotPortalCount: number;
+    DisconnectedStationCount: number;
+    UndergroundStationCount: number;
+    ElevatedStationCount: number;
+    GroundStationCount: number;
+    HasMixedElevationWarning: boolean;
+    ElevationTier: string;
+    TrackPrefabName: string;
+    TotalPlannedMeters: number;
+    EstimatedSpanCount: number;
+    GradeSeparatedCrossingCount?: number;
+    PrimaryWarning: string;
+    Segments: ProposedTrackSegment[];
+}
+
 const planStatusBinding = bindValue<string>("autoSubwayLines", "planStatus", "idle");
 const planJsonBinding = bindValue<string>("autoSubwayLines", "planJson", "[]");
 const diagnosticsJsonBinding = bindValue<string>("autoSubwayLines", "diagnosticsJson", "{}");
@@ -98,6 +132,10 @@ const skipServedBinding = bindValue<boolean>("autoSubwayLines", "skipServedStati
 const highlightDiagBinding = bindValue<boolean>("autoSubwayLines", "highlightDiagnostics", true);
 const autoGenLoadBinding = bindValue<boolean>("autoSubwayLines", "autoGenerateOnLoad", false);
 const modVersionBinding = bindValue<string>("autoSubwayLines", "modVersion", "1.0.0");
+const trackStatusBinding = bindValue<string>("autoSubwayLines", "trackStatus", "idle");
+const trackPlanJsonBinding = bindValue<string>("autoSubwayLines", "trackPlanJson", "{}");
+const trackStatusMessageBinding = bindValue<string>("autoSubwayLines", "trackStatusMessage", "");
+const closeTrackLoopBinding = bindValue<boolean>("autoSubwayLines", "closeTrackLoop", true);
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => void }> = ({ checked, onChange }) => (
     <button
@@ -355,8 +393,12 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const highlightDiag = useValue(highlightDiagBinding);
     const autoGenLoad = useValue(autoGenLoadBinding);
     const modVersion = useValue(modVersionBinding);
+    const trackStatus = useValue(trackStatusBinding);
+    const trackPlanJson = useValue(trackPlanJsonBinding);
+    const trackStatusMessage = useValue(trackStatusMessageBinding);
+    const closeTrackLoop = useValue(closeTrackLoopBinding);
 
-    const [activeTab, setActiveTab] = useState<"lines" | "settings">("lines");
+    const [activeTab, setActiveTab] = useState<"tracks" | "lines" | "settings">("lines");
     const [expandedRoutes, setExpandedRoutes] = useState<Record<number, boolean>>({});
     const [diagExpanded, setDiagExpanded] = useState(true);
     const [confirmModal, setConfirmModal] = useState<{ title: string; msg: string; action: () => void } | null>(null);
@@ -394,7 +436,19 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             cancelAnimationFrame(raf);
             clearTimeout(timer);
         };
-    }, [activeTab, planJson, subwayVehiclesJson, diagExpanded]);
+    }, [activeTab, planJson, trackPlanJson, subwayVehiclesJson, diagExpanded]);
+
+    const trackSummary = useMemo<TrackConnectorSummary | null>(() => {
+        try {
+            const parsed = JSON.parse(trackPlanJson || "{}");
+            return parsed && typeof parsed.OpenPortalCount === "number" ? parsed : null;
+        } catch {
+            return null;
+        }
+    }, [trackPlanJson]);
+
+    const trackSegments = trackSummary?.Segments || [];
+    const enabledTrackCount = trackSegments.filter(s => s.Enabled).length;
 
     const routes = useMemo<PlannedRoute[]>(() => {
         try {
@@ -530,6 +584,13 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             <div className={styles.tabBar}>
                 <button
                     type="button"
+                    className={`${styles.tabBtn} ${activeTab === "tracks" ? styles.tabBtnActive : ""}`}
+                    onClick={() => setActiveTab("tracks")}
+                >
+                    {t("Tab.Tracks", "Tracks")}
+                </button>
+                <button
+                    type="button"
                     className={`${styles.tabBtn} ${activeTab === "lines" ? styles.tabBtnActive : ""}`}
                     onClick={() => setActiveTab("lines")}
                 >
@@ -545,6 +606,159 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             </div>
 
             <div className={styles.content}>
+                {activeTab === "tracks" && (
+                    <Scrollable vertical trackVisibility="always" key="tracks-scroll" className={styles.scrollArea}>
+                        <div className={styles.scrollInner}>
+                            <div className={styles.infoBanner}>
+                                <Icon src="Media/Game/Icons/Subway.svg" className={styles.headerIcon} />
+                                <span>
+                                    {t("Tracks.Banner", "Underground tracks only: place Underground Subway Stations and preview/build tunnels automatically. Connect your Subway Yard manually into the underground network.")}
+                                </span>
+                            </div>
+
+                            <div className={styles.statsRow}>
+                                <div className={styles.statCard}>
+                                    <span className={`${styles.statValue} ${styles.statInfo}`}>
+                                        {diagnostics?.SubwayStationCount ?? 0}
+                                    </span>
+                                    <span className={styles.statLabel}>{t("Stats.Stations", "Stations")}</span>
+                                </div>
+                                <div className={styles.statCard}>
+                                    <span className={styles.statValue}>
+                                        {trackSummary ? trackSummary.OpenPortalCount : 0}
+                                    </span>
+                                    <span className={styles.statLabel}>{t("Tracks.OpenPortals", "Open Portals")}</span>
+                                </div>
+                                <div className={styles.statCard}>
+                                    <span className={`${styles.statValue} ${trackSummary?.HasMixedElevationWarning ? styles.statWarn : styles.statGood}`}>
+                                        {trackSummary ? trackSummary.ElevationTier : "—"}
+                                    </span>
+                                    <span className={styles.statLabel}>{t("Tracks.Tier", "Elevation Tier")}</span>
+                                </div>
+                                <div className={styles.statCard}>
+                                    <span className={`${styles.statValue} ${enabledTrackCount > 0 ? styles.statGood : ""}`}>
+                                        {enabledTrackCount > 0
+                                            ? t("Stats.DistanceKm", "{0} km", ((trackSummary?.TotalPlannedMeters || 0) / 1000).toFixed(1))
+                                            : 0}
+                                    </span>
+                                    <span className={styles.statLabel}>
+                                        {enabledTrackCount > 0 ? t("Tracks.TotalKm", "Planned Tracks") : t("Tracks.PlannedLinks", "Planned Links")}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className={styles.section}>
+                                <div className={styles.fieldRow}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.fieldLabel}>{t("District.Label", "District Scope")}</span>
+                                        <span className={styles.hint}>{t("District.Hint.Plan", "Plan metro lines starting from stations in a district or citywide")}</span>
+                                    </div>
+                                    <DistrictDropdown
+                                        districts={districts}
+                                        selectedId={selectedDistrict}
+                                        onSelect={(id) => trigger("autoSubwayLines", "setSelectedDistrict", id)}
+                                        t={t}
+                                    />
+                                </div>
+
+                                <div className={styles.actionsRow}>
+                                    {trackSegments.length === 0 ? (
+                                        <button
+                                            type="button"
+                                            className={`${styles.primaryBtn} ${styles.btnFlex}`}
+                                            disabled={trackStatus === "building"}
+                                            onClick={() => trigger("autoSubwayLines", "previewTrackPlan")}
+                                        >
+                                            {t("Tracks.PreviewBtn", "Preview Track Links")}
+                                        </button>
+                                    ) : (
+                                        <>
+                                            <button
+                                                type="button"
+                                                className={`${styles.secondaryBtn} ${styles.btnFlex}`}
+                                                disabled={trackStatus === "building"}
+                                                onClick={() => trigger("autoSubwayLines", "discardTrackPlan")}
+                                            >
+                                                {t("Action.Discard", "Discard")}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={`${styles.secondaryBtn} ${styles.btnFlex}`}
+                                                disabled={trackStatus === "building" || enabledTrackCount === 0}
+                                                onClick={() => trigger("autoSubwayLines", "buildTracks")}
+                                            >
+                                                {t("Tracks.BuildBtn", "Build Tracks ({0})", enabledTrackCount)}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={`${styles.successBtn} ${styles.btnBuildFlex}`}
+                                                disabled={trackStatus === "building" || enabledTrackCount === 0}
+                                                onClick={() => {
+                                                    trigger("autoSubwayLines", "buildTracksAndPlanLines");
+                                                    setActiveTab("lines");
+                                                }}
+                                            >
+                                                {t("Tracks.BuildAndPlanBtn", "Build Tracks & Plan Lines")}
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+
+                            {trackStatusMessage && (
+                                <div className={`${styles.statusBanner} ${trackSummary?.HasMixedElevationWarning ? styles.warnBanner : ""}`}>
+                                    {trackStatusMessage}
+                                </div>
+                            )}
+
+                            <div className={styles.card}>
+                                <div className={styles.cardTitle}>{t("Settings.Rules", "Metro Topology & Rules")}</div>
+                                <div className={styles.settingRow}>
+                                    <div className={styles.settingTextCol}>
+                                        <span className={styles.labelStrong}>{t("Tracks.CloseLoop", "Close Metro Ring Loop")}</span>
+                                        <span className={styles.labelHint}>{t("Tracks.CloseLoop.Desc", "Connect the first and last underground station into a continuous closed ring.")}</span>
+                                    </div>
+                                    <ToggleSwitch checked={closeTrackLoop} onChange={(v) => trigger("autoSubwayLines", "setCloseTrackLoop", v)} />
+                                </div>
+                            </div>
+
+                            {trackSegments.length > 0 && trackSegments.map(seg => (
+                                <div
+                                    key={seg.SegmentId}
+                                    className={styles.routeCard}
+                                    onMouseEnter={() => trigger("autoSubwayLines", "hoverTrackSegment", seg.SegmentId)}
+                                    onMouseLeave={() => trigger("autoSubwayLines", "hoverTrackSegment", 0)}
+                                    onClick={() => seg.FocusPoint && trigger("autoSubwayLines", "focusPoint", seg.FocusPoint.x, seg.FocusPoint.y, seg.FocusPoint.z)}
+                                >
+                                    <div className={styles.routeHeader}>
+                                        <Checkbox
+                                            isChecked={seg.Enabled}
+                                            onValueToggle={(val) => trigger("autoSubwayLines", "toggleTrackSegment", seg.SegmentId, val)}
+                                        />
+                                        <div
+                                            className={styles.colorDot}
+                                            style={{
+                                                backgroundColor: seg.IsDepotSpur || seg.ElevationMode === "Ramp"
+                                                    ? "#f59e0b"
+                                                    : (seg.ElevationMode === "Elevated" ? "#10b981" : "#38bdf8")
+                                            }}
+                                        />
+                                        <div style={{ flex: 1 }}>
+                                            <div className={styles.routeName}>{seg.FromLabel} → {seg.ToLabel}</div>
+                                            <div className={styles.routeSub}>
+                                                {(seg.LengthMeters / 1000).toFixed(2)} km · {seg.SpanCount} spans · {Math.round(seg.StartElevation)}m → {Math.round(seg.EndElevation)}m
+                                                {(seg.GradeSeparationCount ?? 0) > 0 && (
+                                                    <span> · {seg.ElevationMode === "Elevated" ? "Flyover" : "Dive-Under"} ({Math.round(seg.MaxSeparationMeters ?? 12)}m)</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <span className={styles.typeChip}>{seg.IsDepotSpur ? "Yard Spur" : seg.ElevationMode}</span>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </Scrollable>
+                )}
                 {activeTab === "lines" && (
                     <>
                         <div className={styles.statsRow}>
@@ -805,12 +1019,28 @@ export const PlanPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                                         );
                                     })
                                 ) : (
+                                    <>
                                     <div className={styles.card}>
                                         <div className={styles.cardTitle}>{t("Plan.None.Title", "No Active Subway Plan")}</div>
                                         <div className={styles.hint}>
                                             {t("Plan.None.Desc", "Select a district scope and click below to scan your existing subway stations and tracks, then preview metro lines above ground before building.")}
                                         </div>
                                     </div>
+                                    <div className={styles.settingsHintBanner}>
+                                        <div className={styles.settingsHintLeft}>
+                                            <div className={styles.settingsHintBadge}>
+                                                <Icon src="Media/Game/Icons/SubwayLine.svg" className={styles.settingsHintIcon} />
+                                            </div>
+                                            <div className={styles.settingsHintTexts}>
+                                                <span className={styles.settingsHintTitle}>{t("Tracks.ShortcutTitle", "Need to Connect Stations First?")}</span>
+                                                <span className={styles.settingsHintDesc}>{t("Tracks.ShortcutDesc", "Use the Tracks tab to automatically build underground tunnels between placed underground stations (connect Subway Yards manually).")}</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" className={styles.secondaryBtn} onClick={() => setActiveTab("tracks")}>
+                                            <span>{t("Tracks.ShortcutBtn", "Tracks Tab")}</span>
+                                        </button>
+                                    </div>
+                                    </>
                                 )}
                             </div>
                         </Scrollable>

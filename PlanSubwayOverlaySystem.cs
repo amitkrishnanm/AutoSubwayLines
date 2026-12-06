@@ -13,15 +13,21 @@ namespace AutoSubwayLines
     {
         private OverlayRenderSystem _overlayRenderSystem;
         private SubwayLineGenerator _generator;
+        private SubwayTrackConnectorSystem _trackConnector;
 
         protected override void OnUpdate()
         {
             bool panelOpen = AutoSubwayLinesUISystem.Instance != null && AutoSubwayLinesUISystem.Instance.IsPanelVisible;
             int hoveredRouteId = AutoSubwayLinesUISystem.HoveredRouteId;
             int hoveredDiagIdx = AutoSubwayLinesUISystem.HoveredDiagnosticIndex;
+            int hoveredTrackSegId = AutoSubwayLinesUISystem.HoveredTrackSegmentId;
             bool showDiags = panelOpen && (Mod.setting == null || Mod.setting.HighlightDiagnostics);
 
-            if (hoveredRouteId <= 0 && !showDiags)
+            _trackConnector ??= World.GetExistingSystemManaged<SubwayTrackConnectorSystem>();
+            var proposedTracks = panelOpen ? _trackConnector?.LatestSummary?.Segments : null;
+            bool hasTracksToDraw = proposedTracks != null && proposedTracks.Count > 0;
+
+            if (hoveredRouteId <= 0 && !showDiags && !hasTracksToDraw)
                 return;
 
             _overlayRenderSystem ??= World.GetOrCreateSystemManaged<OverlayRenderSystem>();
@@ -46,7 +52,7 @@ namespace AutoSubwayLines
             bool hasRouteToDraw = hoveredRoute != null && hoveredRoute.PathPoints != null && hoveredRoute.PathPoints.Count >= 2;
             bool hasDiagToDraw = diagnostics != null && diagnostics.Count > 0;
 
-            if (!hasRouteToDraw && !hasDiagToDraw)
+            if (!hasRouteToDraw && !hasDiagToDraw && !hasTracksToDraw)
                 return;
 
             var overlayBuffer = _overlayRenderSystem.GetBuffer(out JobHandle deps);
@@ -78,6 +84,43 @@ namespace AutoSubwayLines
                         default,
                         new float3(item.X, item.Y, item.Z),
                         radius);
+                }
+            }
+
+            // 1.5 Draw Proposed Track Connections (Surface-Projected Preview)
+            if (hasTracksToDraw)
+            {
+                for (int t = 0; t < proposedTracks.Count; t++)
+                {
+                    var seg = proposedTracks[t];
+                    if (!seg.Enabled || seg.PreviewPoints == null || seg.PreviewPoints.Count < 2)
+                        continue;
+
+                    bool isHoveredTrack = seg.SegmentId == hoveredTrackSegId;
+                    Color segColor = isHoveredTrack
+                        ? new Color(1f, 0.92f, 0.25f, 1f)
+                        : (seg.IsDepotSpur || seg.ElevationMode == "Ramp"
+                            ? new Color(0.98f, 0.65f, 0.16f, 0.95f)
+                            : (seg.ElevationMode == "Elevated"
+                                ? new Color(0.18f, 0.85f, 0.56f, 0.95f)
+                                : new Color(0.16f, 0.78f, 0.98f, 0.95f)));
+                    Color outlineCol = new Color(0.04f, 0.08f, 0.14f, 0.92f);
+                    float width = isHoveredTrack ? 6.5f : 4.6f;
+
+                    var pts = seg.PreviewPoints;
+                    for (int p = 0; p + 1 < pts.Count; p++)
+                    {
+                        float3 p0 = new float3(pts[p].x, pts[p].y, pts[p].z);
+                        float3 p1 = new float3(pts[p + 1].x, pts[p + 1].y, pts[p + 1].z);
+                        if (math.distancesq(p0, p1) < 0.04f)
+                            continue;
+
+                        Bezier4x3 c = NetUtils.StraightCurve(p0, p1);
+                        overlayBuffer.DrawCurve(outlineCol, segColor, 0.85f, OverlayRenderSystem.StyleFlags.Projected, c, width);
+                    }
+
+                    overlayBuffer.DrawCircle(Color.white, segColor, 1.4f, OverlayRenderSystem.StyleFlags.Projected, default, seg.StartPos, isHoveredTrack ? 14f : 10f);
+                    overlayBuffer.DrawCircle(Color.white, segColor, 1.4f, OverlayRenderSystem.StyleFlags.Projected, default, seg.EndPos, isHoveredTrack ? 14f : 10f);
                 }
             }
 

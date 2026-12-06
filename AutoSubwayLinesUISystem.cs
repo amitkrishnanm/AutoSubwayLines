@@ -29,6 +29,7 @@ namespace AutoSubwayLines
         public static int HoveredRouteId { get; set; } = 0;
         public static int HoveredStopIndex { get; set; } = -1;
         public static int HoveredDiagnosticIndex { get; set; } = -1;
+        public static int HoveredTrackSegmentId { get; set; } = 0;
 
         public bool IsPanelVisible => m_PanelVisible != null && m_PanelVisible.value;
 
@@ -59,10 +60,16 @@ namespace AutoSubwayLines
         private ValueBinding<bool> m_HighlightDiagnostics;
         private ValueBinding<bool> m_AutoGenerateOnLoad;
         private ValueBinding<string> m_ModVersion;
+        private ValueBinding<string> m_TrackStatus;
+        private ValueBinding<string> m_TrackPlanJson;
+        private ValueBinding<string> m_TrackStatusMessage;
+        private ValueBinding<bool> m_CloseTrackLoop;
 
         private EntityQuery _districtQuery;
         private SubwayLineGenerator _generator;
+        private SubwayTrackConnectorSystem _trackConnector;
         private int _lastSyncedPlanRevision = -1;
+        private int _lastSyncedTrackRevision = -1;
         private int _lastSyncedVehicleVersion = -1;
 
         protected override void OnCreate()
@@ -111,6 +118,18 @@ namespace AutoSubwayLines
             AddBinding(m_HighlightDiagnostics = new ValueBinding<bool>(kGroup, "highlightDiagnostics", true));
             AddBinding(m_AutoGenerateOnLoad = new ValueBinding<bool>(kGroup, "autoGenerateOnLoad", false));
             AddBinding(m_ModVersion = new ValueBinding<string>(kGroup, "modVersion", Setting.ModVersionString));
+            AddBinding(m_TrackStatus = new ValueBinding<string>(kGroup, "trackStatus", "idle"));
+            AddBinding(m_TrackPlanJson = new ValueBinding<string>(kGroup, "trackPlanJson", "{}"));
+            AddBinding(m_TrackStatusMessage = new ValueBinding<string>(kGroup, "trackStatusMessage", ""));
+            AddBinding(m_CloseTrackLoop = new ValueBinding<bool>(kGroup, "closeTrackLoop", true));
+
+            AddBinding(new TriggerBinding(kGroup, "previewTrackPlan", () => GetTrackConnector()?.RequestPreviewTrackPlan(ResolveDistrictEntity(m_SelectedDistrict.value))));
+            AddBinding(new TriggerBinding(kGroup, "discardTrackPlan", () => GetTrackConnector()?.RequestDiscardTrackPlan()));
+            AddBinding(new TriggerBinding(kGroup, "buildTracks", () => GetTrackConnector()?.RequestBuildTracks(alsoPlanLines: false)));
+            AddBinding(new TriggerBinding(kGroup, "buildTracksAndPlanLines", () => GetTrackConnector()?.RequestBuildTracks(alsoPlanLines: true)));
+            AddBinding(new TriggerBinding<int, bool>(kGroup, "toggleTrackSegment", (segId, en) => GetTrackConnector()?.ToggleTrackSegment(segId, en)));
+            AddBinding(new TriggerBinding<int>(kGroup, "hoverTrackSegment", id => HoveredTrackSegmentId = id));
+            AddBinding(new TriggerBinding<bool>(kGroup, "setCloseTrackLoop", v => UpdateSettingBool(s => s.CloseTrackLoop = v, m_CloseTrackLoop, v)));
 
             AddBinding(new TriggerBinding(kGroup, "togglePanel", OnTogglePanel));
             AddBinding(new TriggerBinding(kGroup, "openPanel", OpenPanel));
@@ -158,7 +177,9 @@ namespace AutoSubwayLines
             HoveredRouteId = 0;
             HoveredStopIndex = -1;
             HoveredDiagnosticIndex = -1;
+            HoveredTrackSegmentId = 0;
             _lastSyncedPlanRevision = -1;
+            _lastSyncedTrackRevision = -1;
             _lastSyncedVehicleVersion = -1;
 
             m_PanelVisible.Update(false);
@@ -169,6 +190,9 @@ namespace AutoSubwayLines
             m_CustomizationStatus.Update("");
             m_BuildProgress.Update(0f);
             m_SelectedDistrict.Update(0);
+            m_TrackStatus.Update("idle");
+            m_TrackPlanJson.Update("{}");
+            m_TrackStatusMessage.Update("");
 
             UpdateDistrictsList();
             SyncAllSettingsToUI();
@@ -202,9 +226,22 @@ namespace AutoSubwayLines
                 _lastSyncedVehicleVersion = Mod.setting.DiscoveredVehiclesVersion;
                 m_SubwayVehiclesJson.Update(JsonConvert.SerializeObject(Mod.setting.DiscoveredSubwayVehicles, Formatting.None));
             }
+
+            var tc = GetTrackConnector();
+            if (tc != null)
+            {
+                m_TrackStatus.Update(tc.TrackStatus ?? "idle");
+                m_TrackStatusMessage.Update(tc.StatusMessage ?? "");
+                if (_lastSyncedTrackRevision != tc.PlanRevision)
+                {
+                    _lastSyncedTrackRevision = tc.PlanRevision;
+                    m_TrackPlanJson.Update(JsonConvert.SerializeObject(tc.LatestSummary ?? new TrackConnectorSummary(), Formatting.None));
+                }
+            }
         }
 
         private SubwayLineGenerator GetGenerator() => _generator ??= World.GetExistingSystemManaged<SubwayLineGenerator>();
+        private SubwayTrackConnectorSystem GetTrackConnector() => _trackConnector ??= World.GetExistingSystemManaged<SubwayTrackConnectorSystem>();
 
         public void SetColorMode(string mode) => m_ColorMode?.Update(mode);
 
@@ -231,6 +268,7 @@ namespace AutoSubwayLines
             HoveredRouteId = 0;
             HoveredStopIndex = -1;
             HoveredDiagnosticIndex = -1;
+            HoveredTrackSegmentId = 0;
         }
 
         private void OnTogglePanel()
@@ -417,6 +455,7 @@ namespace AutoSubwayLines
             m_SkipServedStations?.Update(s.SkipServedStations);
             m_HighlightDiagnostics?.Update(s.HighlightDiagnostics);
             m_AutoGenerateOnLoad?.Update(s.AutoGenerateOnLoad);
+            m_CloseTrackLoop?.Update(s.CloseTrackLoop);
             m_SelectedSubwayVehicles?.Update(string.IsNullOrWhiteSpace(s.SelectedSubwayVehicles) ? "Default" : s.SelectedSubwayVehicles);
             m_DefaultTicketPrice?.Update(s.DefaultTicketPrice);
 

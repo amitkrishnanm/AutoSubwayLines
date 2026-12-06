@@ -114,6 +114,9 @@ namespace AutoSubwayLines
         [SettingsUIHidden]
         public bool HighlightDiagnostics { get; set; } = true;
 
+        [SettingsUIHidden]
+        public bool CloseTrackLoop { get; set; } = true;
+
         [JsonIgnore]
         public List<SubwayVehicleInfo> DiscoveredSubwayVehicles { get; set; } = new List<SubwayVehicleInfo>();
 
@@ -134,6 +137,7 @@ namespace AutoSubwayLines
             ConnectInterchangeHubs = false;
             SkipServedStations = true;
             HighlightDiagnostics = true;
+            CloseTrackLoop = true;
         }
     }
 }

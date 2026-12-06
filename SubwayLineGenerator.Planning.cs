@@ -541,19 +541,19 @@ namespace AutoSubwayLines
             int variantSeed)
         {
             const int MaxLinesPerPlan = 36;
-            var attemptedStationPairs = new HashSet<string>();
+            var routeStationOrders = new Dictionary<int, List<PlatformSlot>>();
 
             while (routes.Count < MaxLinesPerPlan)
             {
-                PlatformSlot seed = PickNextSeedSlot(allSlots, variantSeed);
+                PlatformSlot seed = PickNextSeedSlot(allSlots, routes, variantSeed);
                 if (seed == null)
                     break;
 
                 bool built = false;
 
                 if (preferLoops && TryBuildLoopRouteFromSeed(
-                        seed, allSlots, slotsByStateId, minStations, maxStations, maxLength, allowReversals, variantSeed,
-                        out var loopCycle, out float loopLen))
+                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed,
+                        out var loopCycle, out float loopLen, out var loopOrder))
                 {
                     Entity hubEnt = ResolveHubForCycle(loopCycle, seed.StationHubEntity);
                     var planned = BuildPlannedRouteFromStateCycle(
@@ -561,6 +561,7 @@ namespace AutoSubwayLines
                     if (planned != null)
                     {
                         routes.Add(planned);
+                        routeStationOrders[planned.RouteId] = loopOrder;
                         nextRouteNum++;
                         MarkStationCoverage(planned, allSlots, slotsById);
                         built = true;
@@ -568,8 +569,8 @@ namespace AutoSubwayLines
                 }
 
                 if (!built && TryBuildCorridorRouteFromSeed(
-                        seed, allSlots, slotsByStateId, minStations, maxStations, maxLength, allowReversals, variantSeed,
-                        out var corrCycle, out float corrLen))
+                        seed, allSlots, slotsByStateId, routes, slotsById, minStations, maxStations, maxLength, allowReversals, variantSeed,
+                        out var corrCycle, out float corrLen, out var corrOrder))
                 {
                     Entity hubEnt = ResolveHubForCycle(corrCycle, seed.StationHubEntity);
                     var planned = BuildPlannedRouteFromStateCycle(
@@ -577,6 +578,7 @@ namespace AutoSubwayLines
                     if (planned != null)
                     {
                         routes.Add(planned);
+                        routeStationOrders[planned.RouteId] = corrOrder;
                         nextRouteNum++;
                         MarkStationCoverage(planned, allSlots, slotsById);
                         built = true;
@@ -588,9 +590,12 @@ namespace AutoSubwayLines
                 if (!built)
                     seed.Covered = true;
             }
+
+            // Guarantee every line on a shared track island connects to adjacent lines via at least one shared transfer station
+            EnsureIslandTransferConnectivity(allSlots, slotsByStateId, slotsById, routes, routeStationOrders, ref nextRouteNum, minStations, maxStations, maxLength, allowReversals);
         }
 
-        private PlatformSlot PickNextSeedSlot(List<PlatformSlot> allSlots, int variantSeed)
+        private PlatformSlot PickNextSeedSlot(List<PlatformSlot> allSlots, List<PlannedRoute> existingRoutes, int variantSeed)
         {
             PlatformSlot best = null;
             float bestScore = float.MinValue;
@@ -602,11 +607,27 @@ namespace AutoSubwayLines
                     continue;
 
                 float distToHub = _assigner.EdgeDistanceToHub.TryGetValue(sl.EdgeEntity, out float d) ? d : 400f;
-                float score = distToHub * 1.1f + (sl.IsTwoway ? 250f : 0f);
+                float score = distToHub * 0.8f + (sl.IsTwoway ? 250f : 0f);
+
+                // When routes already exist on this island, prefer growing adjacent to an already-covered boundary station
+                float nearestCoveredDist = float.MaxValue;
+                for (int k = 0; k < allSlots.Count; k++)
+                {
+                    var other = allSlots[k];
+                    if (other.IslandId == sl.IslandId && other.Covered && other.StationKey != sl.StationKey)
+                    {
+                        float dCov = math.distance(sl.Position.xz, other.Position.xz);
+                        if (dCov < nearestCoveredDist)
+                            nearestCoveredDist = dCov;
+                    }
+                }
+                if (nearestCoveredDist < float.MaxValue)
+                    score += 850f / (1f + nearestCoveredDist / 1200f);
+
                 if (variantSeed > 0)
                 {
                     uint hash = (uint)(sl.StopEntity.Index * 2654435761u ^ (uint)(variantSeed * 2246822519u));
-                    score += hash % 550;
+                    score += hash % 450;
                 }
 
                 if (score > bestScore)
@@ -623,19 +644,26 @@ namespace AutoSubwayLines
             PlatformSlot seed,
             List<PlatformSlot> allSlots,
             Dictionary<int, List<PlatformSlot>> slotsByStateId,
+            List<PlannedRoute> existingRoutes,
+            Dictionary<string, PlatformSlot> slotsById,
             int minStations,
             int maxStations,
             float maxLength,
             bool allowReversals,
             int variantSeed,
             out List<int> fullCycle,
-            out float totalLength)
+            out float totalLength,
+            out List<PlatformSlot> stationOrder)
         {
             fullCycle = null;
             totalLength = 0f;
+            stationOrder = new List<PlatformSlot> { seed };
 
             if (minStations < 3 && !allowReversals)
                 minStations = 3;
+
+            bool hasCoveredOnIsland = HasCoveredStationOnIsland(seed.IslandId, seed.StationKey, allSlots);
+            bool touchesCoveredLine = seed.Covered;
 
             // Chain stations roughly in a ring around same island back to seed
             int originState = seed.PrimaryStateId;
@@ -667,8 +695,7 @@ namespace AutoSubwayLines
                         if (!TryFindShortestDirectedPath(curState, targetState, usedForwardStates, maxLength * 0.45f, allowReversals, out var path, out float segLen))
                             continue;
 
-                        float3 nextDir = math.normalizesafe((cand.Position - curPos).xz.xxy, curDir);
-                        nextDir = math.normalizesafe(cand.Position - curPos, curDir);
+                        float3 nextDir = math.normalizesafe(cand.Position - curPos, curDir);
                         float align = math.dot(math.normalizesafe(curDir.xz, new float2(0, 1)), math.normalizesafe(nextDir.xz, new float2(0, 1)));
                         float dist = math.distance(curPos.xz, cand.Position.xz);
                         float score = (cand.Covered ? 0f : 320f) + align * 140f - dist * 0.08f;
@@ -698,26 +725,35 @@ namespace AutoSubwayLines
                         usedForwardStates.Add(bestHopPath[k]);
                 }
                 visitedStationKeys.Add(bestNext.StationKey);
+                stationOrder.Add(bestNext);
+                if (bestNext.Covered)
+                    touchesCoveredLine = true;
                 curLen += bestHopLen;
                 curDir = math.normalizesafe(bestNext.Position - curPos, curDir);
                 curPos = bestNext.Position;
                 curState = bestHopPath[bestHopPath.Count - 1];
 
-                // Once we have >= 3 stations, check if we can close the loop cleanly back to originState
-                if (visitedStationKeys.Count >= math.max(3, minStations))
+                // Only close loop early when maxStations reached OR we finished substantial loop / touched an existing transfer line
+                int uncoveredAhead = CountUncoveredOnIsland(seed.IslandId, visitedStationKeys, allSlots);
+                bool canCloseEarly = visitedStationKeys.Count >= maxStations ||
+                                     (uncoveredAhead == 0 && (!hasCoveredOnIsland || touchesCoveredLine) && visitedStationKeys.Count >= math.max(3, minStations)) ||
+                                     (curLen >= maxLength * 0.60f && (!hasCoveredOnIsland || touchesCoveredLine) && visitedStationKeys.Count >= math.max(4, minStations));
+                if (canCloseEarly)
                 {
                     if (TryFindShortestDirectedPath(curState, originState, usedForwardStates, maxLength - curLen, allowReversals, out var returnPath, out float retLen))
                     {
-                        if (visitedStationKeys.Count >= maxStations || (!bestNext.Covered && retLen <= maxLength * 0.38f && visitedStationKeys.Count >= minStations))
-                        {
-                            AppendPathToChain(chainStates, returnPath);
-                            fullCycle = chainStates;
-                            totalLength = curLen + retLen;
-                            return !CycleContainsReversal(fullCycle);
-                        }
+                        AppendPathToChain(chainStates, returnPath);
+                        fullCycle = chainStates;
+                        totalLength = curLen + retLen;
+                        return !CycleContainsReversal(fullCycle);
                     }
                 }
             }
+
+            // If we have other lines on the island and still haven't touched one, avoid closing an isolated mini-loop;
+            // let Corridor builder / transfer bridging connect both ends cleanly.
+            if (hasCoveredOnIsland && !touchesCoveredLine)
+                return false;
 
             if (visitedStationKeys.Count >= math.max(3, minStations))
             {
@@ -737,29 +773,57 @@ namespace AutoSubwayLines
             PlatformSlot seed,
             List<PlatformSlot> allSlots,
             Dictionary<int, List<PlatformSlot>> slotsByStateId,
+            List<PlannedRoute> existingRoutes,
+            Dictionary<string, PlatformSlot> slotsById,
             int minStations,
             int maxStations,
             float maxLength,
             bool allowReversals,
             int variantSeed,
             out List<int> fullCycle,
-            out float totalLength)
+            out float totalLength,
+            out List<PlatformSlot> stationVisitOrder)
         {
             fullCycle = null;
             totalLength = 0f;
+            stationVisitOrder = new List<PlatformSlot>();
 
-            // Build an outbound trunk chain from seed through nearby uncovered stations,
-            // then find a clean return path back to seed (using opposite platform tracks or loops).
+            bool hasExistingCoverage = HasCoveredStationOnIsland(seed.IslandId, seed.StationKey, allSlots);
             int maxOutboundStations = math.max(2, (maxStations + 1) / 2);
-            var outboundStates = new List<int> { seed.PrimaryStateId };
-            var visitedStationKeys = new HashSet<string> { seed.StationKey };
-            var stationVisitOrder = new List<PlatformSlot> { seed };
+
+            var outboundStates = new List<int>();
+            var visitedStationKeys = new HashSet<string>();
             float outboundLen = 0f;
+            PlatformSlot startAnchor = null;
+
+            // 1. Start-end transfer stitching: if other lines already exist, anchor corridor at the closest covered station before seed
+            if (hasExistingCoverage && !seed.Covered && maxOutboundStations >= 3)
+            {
+                PlatformSlot candAnchor = FindClosestCoveredTransferSlot(
+                    seed.Position, seed.IslandId, visitedStationKeys, seed.PrimaryStateId, reverseDir: true,
+                    allSlots, math.min(maxLength * 0.24f, 5000f), allowReversals,
+                    out var anchorToSeedPath, out float anchorToSeedLen, preferRoutesNotContaining: null, existingRoutes: existingRoutes, slotsById: slotsById);
+                if (candAnchor != null && anchorToSeedPath != null)
+                {
+                    startAnchor = candAnchor;
+                    outboundStates.AddRange(anchorToSeedPath);
+                    visitedStationKeys.Add(candAnchor.StationKey);
+                    stationVisitOrder.Add(candAnchor);
+                    outboundLen = anchorToSeedLen;
+                }
+            }
+
+            if (outboundStates.Count == 0)
+                outboundStates.Add(seed.PrimaryStateId);
+            visitedStationKeys.Add(seed.StationKey);
+            stationVisitOrder.Add(seed);
+
             int curState = seed.PrimaryStateId;
             float3 curPos = seed.Position;
-            float3 curDir = seed.Forward;
+            float3 curDir = startAnchor != null ? math.normalizesafe(seed.Position - startAnchor.Position, seed.Forward) : seed.Forward;
 
-            for (int step = 0; step < maxOutboundStations - 1; step++)
+            // 2. Extend forward through uncovered stations first
+            while (stationVisitOrder.Count < maxOutboundStations)
             {
                 if (outboundLen >= maxLength * 0.48f)
                     break;
@@ -773,6 +837,9 @@ namespace AutoSubwayLines
                 for (int c = 0; c < candidates.Count && c < 8; c++)
                 {
                     var cand = candidates[c];
+                    if (cand.Covered)
+                        continue; // Add covered end-transfer intentionally right after uncovered chain completes
+
                     for (int m = 0; m < cand.MatchingStateIds.Count; m++)
                     {
                         int targetState = cand.MatchingStateIds[m];
@@ -780,9 +847,11 @@ namespace AutoSubwayLines
                             continue;
 
                         float3 toNext = math.normalizesafe(cand.Position - curPos, curDir);
-                        float align = step == 0 ? 1f : math.dot(math.normalizesafe(curDir.xz, new float2(0, 1)), math.normalizesafe(toNext.xz, new float2(0, 1)));
+                        float align = stationVisitOrder.Count <= 1 && startAnchor == null
+                            ? 1f
+                            : math.dot(math.normalizesafe(curDir.xz, new float2(0, 1)), math.normalizesafe(toNext.xz, new float2(0, 1)));
                         float dist = math.distance(curPos.xz, cand.Position.xz);
-                        float score = (cand.Covered ? 0f : 350f) + align * 120f - dist * 0.08f;
+                        float score = 350f + align * 120f - dist * 0.08f;
 
                         if (score > bestScore)
                         {
@@ -806,8 +875,51 @@ namespace AutoSubwayLines
                 curState = bestHopPath[bestHopPath.Count - 1];
             }
 
+            // 3. Far-end transfer stitching: if existing lines exist elsewhere on the island, extend 1 stop onto an adjacent covered station
+            //    (preferring a different covered line than startAnchor so this corridor links both sides!)
+            if (hasExistingCoverage && stationVisitOrder.Count < maxOutboundStations + 1 && !stationVisitOrder[stationVisitOrder.Count - 1].Covered)
+            {
+                float remainBudget = math.min(maxLength * 0.50f - outboundLen, 5000f);
+                if (remainBudget > 50f)
+                {
+                    var endAnchor = FindClosestCoveredTransferSlot(
+                        curPos, seed.IslandId, visitedStationKeys, curState, reverseDir: false,
+                        allSlots, remainBudget, allowReversals,
+                        out var tailPath, out float tailLen, preferRoutesNotContaining: startAnchor?.StationKey, existingRoutes: existingRoutes, slotsById: slotsById);
+                    if (endAnchor != null && tailPath != null)
+                    {
+                        AppendPathToChain(outboundStates, tailPath);
+                        visitedStationKeys.Add(endAnchor.StationKey);
+                        stationVisitOrder.Add(endAnchor);
+                        outboundLen += tailLen;
+                        curState = tailPath[tailPath.Count - 1];
+                    }
+                }
+            }
+
             if (stationVisitOrder.Count < 2)
                 return false;
+
+            return BuildCorridorReturnCycle(
+                stationVisitOrder, outboundStates, outboundLen, allSlots, maxLength, allowReversals,
+                out fullCycle, out totalLength);
+        }
+
+        private bool BuildCorridorReturnCycle(
+            List<PlatformSlot> stationVisitOrder,
+            List<int> outboundStates,
+            float outboundLen,
+            List<PlatformSlot> allSlots,
+            float maxLength,
+            bool allowReversals,
+            out List<int> fullCycle,
+            out float totalLength)
+        {
+            fullCycle = null;
+            totalLength = 0f;
+
+            var seed = stationVisitOrder[0];
+            int curState = outboundStates[outboundStates.Count - 1];
 
             // Build return leg back through reversed station platforms where reachable, else direct return to seed
             var returnAvoid = new HashSet<int>();
@@ -886,6 +998,406 @@ namespace AutoSubwayLines
                 return false;
 
             fullCycle = combined;
+            return true;
+        }
+
+        private static bool HasCoveredStationOnIsland(int islandId, string excludeStationKey, List<PlatformSlot> allSlots)
+        {
+            for (int i = 0; i < allSlots.Count; i++)
+            {
+                var sl = allSlots[i];
+                if (sl.IslandId == islandId && sl.Covered && sl.StationKey != excludeStationKey)
+                    return true;
+            }
+            return false;
+        }
+
+        private static int CountUncoveredOnIsland(int islandId, HashSet<string> visitedKeys, List<PlatformSlot> allSlots)
+        {
+            var seen = new HashSet<string>();
+            for (int i = 0; i < allSlots.Count; i++)
+            {
+                var sl = allSlots[i];
+                if (sl.IslandId == islandId && !sl.Covered && !visitedKeys.Contains(sl.StationKey))
+                    seen.Add(sl.StationKey);
+            }
+            return seen.Count;
+        }
+
+        private PlatformSlot FindClosestCoveredTransferSlot(
+            float3 fromPos,
+            int islandId,
+            HashSet<string> visitedKeys,
+            int pivotStateId,
+            bool reverseDir,
+            List<PlatformSlot> allSlots,
+            float maxPathCost,
+            bool allowReversals,
+            out List<int> bestPath,
+            out float bestPathLen,
+            string preferRoutesNotContaining,
+            List<PlannedRoute> existingRoutes,
+            Dictionary<string, PlatformSlot> slotsById)
+        {
+            bestPath = null;
+            bestPathLen = 0f;
+
+            var excludedRouteIds = new HashSet<int>();
+            if (!string.IsNullOrEmpty(preferRoutesNotContaining) && existingRoutes != null)
+            {
+                for (int r = 0; r < existingRoutes.Count; r++)
+                {
+                    var stSet = GetRouteStationKeys(existingRoutes[r], slotsById);
+                    if (stSet.Contains(preferRoutesNotContaining))
+                        excludedRouteIds.Add(existingRoutes[r].RouteId);
+                }
+            }
+
+            var coveredCandidates = new List<(PlatformSlot slot, float scoreDist)>();
+            var seenStations = new HashSet<string>();
+            for (int i = 0; i < allSlots.Count; i++)
+            {
+                var sl = allSlots[i];
+                if (sl.IslandId != islandId || !sl.Covered || visitedKeys.Contains(sl.StationKey))
+                    continue;
+                if (!seenStations.Add(sl.StationKey))
+                    continue;
+
+                float dist = math.distance(fromPos.xz, sl.Position.xz);
+                if (dist > maxPathCost)
+                    continue;
+
+                bool sharesExcludedRoute = false;
+                if (excludedRouteIds.Count > 0 && existingRoutes != null)
+                {
+                    for (int r = 0; r < existingRoutes.Count; r++)
+                    {
+                        if (!excludedRouteIds.Contains(existingRoutes[r].RouteId))
+                            continue;
+                        if (GetRouteStationKeys(existingRoutes[r], slotsById).Contains(sl.StationKey))
+                        {
+                            sharesExcludedRoute = true;
+                            break;
+                        }
+                    }
+                }
+
+                // Strongly prefer bridging to a different covered line than the opposite end
+                float effDist = dist + (sharesExcludedRoute ? 4000f : 0f);
+                coveredCandidates.Add((sl, effDist));
+            }
+
+            coveredCandidates.Sort((a, b) => a.scoreDist.CompareTo(b.scoreDist));
+
+            for (int c = 0; c < coveredCandidates.Count && c < 8; c++)
+            {
+                var cand = coveredCandidates[c].slot;
+                for (int m = 0; m < cand.MatchingStateIds.Count; m++)
+                {
+                    int st = cand.MatchingStateIds[m];
+                    bool ok = reverseDir
+                        ? TryFindShortestDirectedPath(st, pivotStateId, null, maxPathCost, allowReversals, out var path, out float len)
+                        : TryFindShortestDirectedPath(pivotStateId, st, null, maxPathCost, allowReversals, out path, out len);
+                    if (ok)
+                    {
+                        bestPath = path;
+                        bestPathLen = len;
+                        return cand;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static HashSet<string> GetRouteStationKeys(PlannedRoute route, Dictionary<string, PlatformSlot> slotsById)
+        {
+            var set = new HashSet<string>();
+            if (route?.Stops == null || slotsById == null)
+                return set;
+            for (int i = 0; i < route.Stops.Count; i++)
+            {
+                string key = $"sub_{route.Stops[i].ExistingStopEntityIndex}";
+                if (slotsById.TryGetValue(key, out var sl))
+                    set.Add(sl.StationKey);
+            }
+            return set;
+        }
+
+        private void EnsureIslandTransferConnectivity(
+            List<PlatformSlot> allSlots,
+            Dictionary<int, List<PlatformSlot>> slotsByStateId,
+            Dictionary<string, PlatformSlot> slotsById,
+            List<PlannedRoute> routes,
+            Dictionary<int, List<PlatformSlot>> routeStationOrders,
+            ref int nextRouteNum,
+            int minStations,
+            int maxStations,
+            float maxLength,
+            bool allowReversals)
+        {
+            if (routes.Count < 2)
+                return;
+
+            // Group routes by IslandId and bridge any disconnected line groups via a shared transfer station
+            var routeIslands = new Dictionary<int, int>();
+            for (int r = 0; r < routes.Count; r++)
+            {
+                var stKeys = GetRouteStationKeys(routes[r], slotsById);
+                int isl = -1;
+                foreach (var sk in stKeys)
+                {
+                    for (int i = 0; i < allSlots.Count; i++)
+                    {
+                        if (allSlots[i].StationKey == sk)
+                        {
+                            isl = allSlots[i].IslandId;
+                            break;
+                        }
+                    }
+                    if (isl >= 0) break;
+                }
+                routeIslands[routes[r].RouteId] = isl;
+            }
+
+            for (int attempt = 0; attempt < routes.Count * 2; attempt++)
+            {
+                bool bridged = false;
+
+                foreach (var kvp in new HashSet<int>(routeIslands.Values))
+                {
+                    int islandId = kvp;
+                    if (islandId < 0)
+                        continue;
+
+                    var islRoutes = new List<int>();
+                    for (int r = 0; r < routes.Count; r++)
+                    {
+                        if (routeIslands.TryGetValue(routes[r].RouteId, out int ri) && ri == islandId)
+                            islRoutes.Add(r);
+                    }
+                    if (islRoutes.Count < 2)
+                        continue;
+
+                    // BFS connected components among routes on this island via shared StationKeys
+                    var comp0 = new HashSet<int> { islRoutes[0] };
+                    var compStations = new List<HashSet<string>>(routes.Count);
+                    for (int r = 0; r < routes.Count; r++)
+                        compStations.Add(GetRouteStationKeys(routes[r], slotsById));
+
+                    bool expanded = true;
+                    while (expanded)
+                    {
+                        expanded = false;
+                        for (int idx = 0; idx < islRoutes.Count; idx++)
+                        {
+                            int rIdx = islRoutes[idx];
+                            if (comp0.Contains(rIdx))
+                                continue;
+                            foreach (int cIdx in comp0)
+                            {
+                                if (compStations[cIdx].Overlaps(compStations[rIdx]))
+                                {
+                                    comp0.Add(rIdx);
+                                    expanded = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (comp0.Count >= islRoutes.Count)
+                        continue;
+
+                    // Find closest station pair (slotA in comp0, slotB in other component)
+                    int bestR0 = -1;
+                    int bestR1 = -1;
+                    PlatformSlot bestSlot0 = null;
+                    PlatformSlot bestSlot1 = null;
+                    float bestPairDist = float.MaxValue;
+
+                    for (int idx = 0; idx < islRoutes.Count; idx++)
+                    {
+                        int rOtherIdx = islRoutes[idx];
+                        if (comp0.Contains(rOtherIdx))
+                            continue;
+
+                        foreach (int r0Idx in comp0)
+                        {
+                            var order0 = GetSlotsForRoute(routes[r0Idx], routeStationOrders, slotsById);
+                            var order1 = GetSlotsForRoute(routes[rOtherIdx], routeStationOrders, slotsById);
+
+                            for (int a = 0; a < order0.Count; a++)
+                            {
+                                for (int b = 0; b < order1.Count; b++)
+                                {
+                                    float d = math.distance(order0[a].Position.xz, order1[b].Position.xz);
+                                    if (d < bestPairDist)
+                                    {
+                                        bestPairDist = d;
+                                        bestR0 = r0Idx;
+                                        bestR1 = rOtherIdx;
+                                        bestSlot0 = order0[a];
+                                        bestSlot1 = order1[b];
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestSlot0 == null || bestSlot1 == null)
+                        continue;
+
+                    // Prefer extending the smaller Corridor route to include the adjacent transfer stop;
+                    // fallback to a short 2-station transfer shuttle Corridor linking the two stations cleanly.
+                    if (TryExtendCorridorRouteWithTransfer(routes[bestR1], bestSlot0, allSlots, slotsByStateId, slotsById, routeStationOrders, minStations, maxStations + 2, maxLength * 1.15f, allowReversals, out var updated1))
+                    {
+                        routes[bestR1] = updated1;
+                        bridged = true;
+                        break;
+                    }
+
+                    if (TryExtendCorridorRouteWithTransfer(routes[bestR0], bestSlot1, allSlots, slotsByStateId, slotsById, routeStationOrders, minStations, maxStations + 2, maxLength * 1.15f, allowReversals, out var updated0))
+                    {
+                        routes[bestR0] = updated0;
+                        bridged = true;
+                        break;
+                    }
+
+                    if (TryBuildDirectRoundTripBetweenSlots(bestSlot0, bestSlot1, maxLength, allowReversals, out var bridgeCycle, out float bridgeLen))
+                    {
+                        Entity hubEnt = ResolveHubForCycle(bridgeCycle, bestSlot0.StationHubEntity);
+                        var bridgeRoute = BuildPlannedRouteFromStateCycle(
+                            bridgeCycle, bridgeLen, slotsByStateId, hubEnt, "Corridor", nextRouteNum, 2, maxStations);
+                        if (bridgeRoute != null)
+                        {
+                            routes.Add(bridgeRoute);
+                            routeStationOrders[bridgeRoute.RouteId] = new List<PlatformSlot> { bestSlot0, bestSlot1 };
+                            routeIslands[bridgeRoute.RouteId] = islandId;
+                            nextRouteNum++;
+                            bridged = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!bridged)
+                    break;
+            }
+        }
+
+        private static List<PlatformSlot> GetSlotsForRoute(
+            PlannedRoute route,
+            Dictionary<int, List<PlatformSlot>> routeStationOrders,
+            Dictionary<string, PlatformSlot> slotsById)
+        {
+            if (routeStationOrders.TryGetValue(route.RouteId, out var list) && list != null && list.Count > 0)
+                return list;
+
+            var fallback = new List<PlatformSlot>();
+            var seen = new HashSet<string>();
+            for (int i = 0; i < route.Stops.Count; i++)
+            {
+                string key = $"sub_{route.Stops[i].ExistingStopEntityIndex}";
+                if (slotsById.TryGetValue(key, out var sl) && seen.Add(sl.StationKey))
+                    fallback.Add(sl);
+            }
+            return fallback;
+        }
+
+        private bool TryExtendCorridorRouteWithTransfer(
+            PlannedRoute route,
+            PlatformSlot transferSlot,
+            List<PlatformSlot> allSlots,
+            Dictionary<int, List<PlatformSlot>> slotsByStateId,
+            Dictionary<string, PlatformSlot> slotsById,
+            Dictionary<int, List<PlatformSlot>> routeStationOrders,
+            int minStations,
+            int maxStations,
+            float maxLength,
+            bool allowReversals,
+            out PlannedRoute updatedRoute)
+        {
+            updatedRoute = null;
+            if (route == null || route.LineType != "Corridor" || transferSlot == null)
+                return false;
+
+            var baseOrder = new List<PlatformSlot>(GetSlotsForRoute(route, routeStationOrders, slotsById));
+            if (baseOrder.Count < 2)
+                return false;
+
+            float dFront = math.distancesq(transferSlot.Position.xz, baseOrder[0].Position.xz);
+            float dBack = math.distancesq(transferSlot.Position.xz, baseOrder[baseOrder.Count - 1].Position.xz);
+            if (dFront <= dBack)
+                baseOrder.Insert(0, transferSlot);
+            else
+                baseOrder.Add(transferSlot);
+
+            List<int> firstHop = null;
+            float firstHopLen = float.MaxValue;
+            int firstEndState = baseOrder[0].PrimaryStateId;
+            for (int m0 = 0; m0 < baseOrder[0].MatchingStateIds.Count; m0++)
+            {
+                int s0 = baseOrder[0].MatchingStateIds[m0];
+                for (int m1 = 0; m1 < baseOrder[1].MatchingStateIds.Count; m1++)
+                {
+                    if (TryFindShortestDirectedPath(s0, baseOrder[1].MatchingStateIds[m1], null, maxLength * 0.55f, allowReversals, out var path0, out float len0))
+                    {
+                        if (len0 < firstHopLen)
+                        {
+                            firstHopLen = len0;
+                            firstHop = path0;
+                            firstEndState = path0[path0.Count - 1];
+                        }
+                    }
+                }
+            }
+            if (firstHop == null)
+                return false;
+
+            var outboundStates = new List<int>(firstHop);
+            float outboundLen = firstHopLen;
+            int curState = firstEndState;
+
+            for (int s = 2; s < baseOrder.Count; s++)
+            {
+                var nextSlot = baseOrder[s];
+                List<int> bestHop = null;
+                float bestHopLen = float.MaxValue;
+                for (int m = 0; m < nextSlot.MatchingStateIds.Count; m++)
+                {
+                    if (TryFindShortestDirectedPath(curState, nextSlot.MatchingStateIds[m], null, maxLength * 0.55f - outboundLen, allowReversals, out var path, out float len))
+                    {
+                        if (len < bestHopLen)
+                        {
+                            bestHopLen = len;
+                            bestHop = path;
+                        }
+                    }
+                }
+                if (bestHop == null)
+                    return false;
+
+                AppendPathToChain(outboundStates, bestHop);
+                outboundLen += bestHopLen;
+                curState = bestHop[bestHop.Count - 1];
+            }
+
+            if (!BuildCorridorReturnCycle(
+                    baseOrder, outboundStates, outboundLen, allSlots, maxLength, allowReversals,
+                    out var cycle, out float totalLen))
+            {
+                return false;
+            }
+
+            Entity hubEnt = ResolveHubForCycle(cycle, baseOrder[0].StationHubEntity);
+            updatedRoute = BuildPlannedRouteFromStateCycle(
+                cycle, totalLen, slotsByStateId, hubEnt, "Corridor", route.RouteNumber, minStations, maxStations);
+            if (updatedRoute == null)
+                return false;
+
+            updatedRoute.RouteId = route.RouteId;
+            routeStationOrders[route.RouteId] = baseOrder;
             return true;
         }
 

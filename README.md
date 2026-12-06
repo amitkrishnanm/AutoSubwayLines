@@ -10,15 +10,20 @@
 
 ## How to Use
 
-1. Build at least one **Subway Yard** (`TransportType.Subway` depot) and two or more connected **Subway Stations** (underground, overground, elevated, or interchange hubs).
-2. Open the **Universal Mod Menu** icon in-game and select the **Auto Subway Lines** subway button.
-3. Choose **All City** or a specific **District** scope, review **Subway Network Health** diagnostics, and click **Calculate Subway Plan**.
-4. Hover proposed lines or stations to view the **surface-projected 3D preview** above ground, toggle individual lines/stops or try **New Plan** variants, customize fleet models/ticket prices under **Settings**, and click **Build Selected**.
+1. Place **Underground Subway Stations** and at least one **Subway Yard** (`TransportType.Subway` depot).
+2. Open the **Universal Mod Menu** icon in-game and select **Auto Subway Lines**.
+3. Use the **Tracks** tab to preview and build smooth **underground-only** tunnel connections between your underground stations (with automatic vertical grade separation where crossings occur). **Manually connect your Subway Yard** to the underground network.
+4. Switch to the **Lines** tab, choose **All City** or a specific **District** scope, review **Subway Network Health** diagnostics, and click **Calculate Subway Plan**.
+5. Hover proposed lines or stations to view the **surface-projected 3D preview**, toggle individual lines/stops or try **New Plan** variants, customize fleet models/ticket prices under **Settings**, and click **Build Selected**.
 
 ---
 
 ## Features
 
+- **Automatic Underground Station Track Builder**:
+  - Builds underground-only double-track tunnel corridors and closed rings between **Underground Subway Stations** using G1 Dubins curves (`R >= 110m`) and smooth acute mainline switches.
+  - Minimizes crossings during routing and automatically grade-separates any remaining XZ tunnel intersections (~`12.5m` vertical dive-under separation).
+  - Keeps **Subway Yard** and surface/elevated track connections manual for clean player control.
 - **Station-to-Station Metro Routing**:
   - Automatically forms closed circular **Loop** lines, out-and-back **Corridor** lines, and optional **Hub Express** routes between multi-platform stations and intermodal hubs.
   - Builds a directed `TrackTypes.Subway` lane graph (`TrackLane` + `ConnectionLane`), handling underground tunnels, surface/elevated tracks, crossovers, switches, and `Twoway` terminal station reversals.
