@@ -1,0 +1,66 @@
+# Auto Subway Lines
+
+[![Cities: Skylines II](https://img.shields.io/badge/Cities:%20Skylines%20II-Mod-orange.svg)](https://www.paradoxinteractive.com/games/cities-skylines-ii)
+[![Version](https://img.shields.io/badge/Version-1.0.0-green.svg)](https://github.com/amitkrishnanm/AutoSubwayLines)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.md)
+
+**Auto Subway Lines** scans your city's existing Subway Yards, Subway Stations, and underground/surface/elevated subway tracks — then automatically designs, previews above ground in 3D, and builds functional metro lines.
+
+---
+
+## How to Use
+
+1. Build at least one **Subway Yard** (`TransportType.Subway` depot) and two or more connected **Subway Stations** (underground, overground, elevated, or interchange hubs).
+2. Open the **Universal Mod Menu** icon in-game and select the **Auto Subway Lines** subway button.
+3. Choose **All City** or a specific **District** scope, review **Subway Network Health** diagnostics, and click **Calculate Subway Plan**.
+4. Hover proposed lines or stations to view the **surface-projected 3D preview** above ground, toggle individual lines/stops or try **New Plan** variants, customize fleet models/ticket prices under **Settings**, and click **Build Selected**.
+
+---
+
+## Features
+
+- **Station-to-Station Metro Routing**:
+  - Automatically forms closed circular **Loop** lines, out-and-back **Corridor** lines, and optional **Hub Express** routes between multi-platform stations and intermodal hubs.
+  - Builds a directed `TrackTypes.Subway` lane graph (`TrackLane` + `ConnectionLane`), handling underground tunnels, surface/elevated tracks, crossovers, switches, and `Twoway` terminal station reversals.
+  - Avoids duplicate consecutive visits to different platforms of the same station complex.
+- **Track & Platform Diagnostics**:
+  - **Disconnected Metro Networks**: Flags track/station islands missing a connection to any Subway Yard.
+  - **Unreachable Stations**: Highlights stations on a depot-connected network whose platforms cannot complete a round trip (e.g., missing crossovers, loops, or direction connections).
+  - **Dead-End Double-Track Stubs**: Flags double-track stubs unable to reverse.
+- **Above-Ground 3D Preview**:
+  - Uses surface-projected `OverlayRenderSystem` curves and station rings so underground metro plans and warning rings remain clearly visible from normal overhead camera view.
+- **District Scoping & Fleet Customization**:
+  - Scope line planning and bulk fleet/fare updates to any city **District** or run citywide.
+  - Select discovered `TrackTypes.Subway` train models, set default or bulk ticket prices, repair failed line pathfinding (**Repair Broken Subway Lines**), or remove all subway lines cleanly while keeping stations, platforms, tracks, and yards intact.
+
+---
+
+## Development
+
+### UI Development
+```bash
+cd ui
+npm install
+npm run build   # compile once
+npm run dev     # watch mode
+```
+
+### C# Build
+```bash
+dotnet build -c Release   # compiles, runs UI build, and deploys to local CS2 Mods folder
+```
+
+---
+
+## Localization
+
+UI, Mod Settings, and status strings are loaded from embedded JSON files under `locales/<locale>.json` (`locales/en-US.json` is the English source).
+
+- Supported Cities: Skylines II locales: `en-US`, `de-DE`, `es-ES`, `fr-FR`, `it-IT`, `ja-JP`, `ko-KR`, `pl-PL`, `pt-BR`, `ru-RU`, `zh-HANS`, `zh-HANT`.
+- Keep `{0}`, `{1}`… formatting placeholders intact when adding translations.
+
+---
+
+## License
+
+This project is open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [LICENSE.md](LICENSE.md) file for details.
