@@ -2,7 +2,7 @@
 
 [![Cities: Skylines II](https://img.shields.io/badge/Cities:%20Skylines%20II-Mod-orange.svg)](https://www.paradoxinteractive.com/games/cities-skylines-ii)
 [![Version](https://img.shields.io/badge/Version-1.0.0-green.svg)](https://github.com/amitkrishnanm/AutoSubwayLines)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.md)
+[![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE.md)
 
 **Auto Subway Lines** scans your city's existing Subway Yards, Subway Stations, and underground/surface/elevated subway tracks — then automatically designs, previews above ground in 3D, and builds functional metro lines.
 
@@ -63,4 +63,4 @@ UI, Mod Settings, and status strings are loaded from embedded JSON files under `
 
 ## License
 
-This project is open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [LICENSE.md](LICENSE.md) file for details.
+This project is **All Rights Reserved** (source-available for personal local builds and GitHub contributions only; no commercial use, redistribution, or patent grant). See [LICENSE.md](LICENSE.md) for details.
