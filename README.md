@@ -2,7 +2,7 @@
 
 [![Paradox Mods](https://img.shields.io/badge/Paradox%20Mods-171024-blue.svg)](https://mods.paradoxplaza.com/mods/171024/Windows)
 [![Cities: Skylines II](https://img.shields.io/badge/Cities:%20Skylines%20II-Mod-orange.svg)](https://www.paradoxinteractive.com/games/cities-skylines-ii)
-[![Version](https://img.shields.io/badge/Version-1.0.0-green.svg)](https://mods.paradoxplaza.com/mods/171024/Windows)
+[![Version](https://img.shields.io/badge/Version-1.0.1-green.svg)](https://mods.paradoxplaza.com/mods/171024/Windows)
 [![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE.md)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-kl09joker-yellow.svg)](https://buymeacoffee.com/kl09joker)
 

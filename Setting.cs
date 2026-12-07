@@ -32,7 +32,7 @@ namespace AutoSubwayLines
         }
 
         public static string ModVersionString =>
-            typeof(Setting).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+            typeof(Setting).Assembly.GetName().Version?.ToString(3) ?? "1.0.1";
 
         public Setting(IMod mod) : base(mod)
         {
